@@ -1,0 +1,17 @@
+#!/bin/sh
+set -e
+
+if [ -x "backend/.venv/Scripts/python.exe" ]; then
+  PY="backend/.venv/Scripts/python.exe"
+elif [ -x "backend/.venv/bin/python" ]; then
+  PY="backend/.venv/bin/python"
+elif command -v python >/dev/null 2>&1; then
+  PY="python"
+elif command -v python3 >/dev/null 2>&1; then
+  PY="python3"
+else
+  echo "Pre-commit hook error: Python interpreter not found." >&2
+  exit 1
+fi
+
+"$PY" scripts/check_secrets.py --staged

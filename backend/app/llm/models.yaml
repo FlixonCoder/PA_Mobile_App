@@ -1,0 +1,24 @@
+tiers:
+  fast:   # greetings, classification, query rewrite, trivial rephrase
+    primary: llama-3.1-8b-instant
+    fallbacks: [openai/gpt-oss-20b]
+    max_input: 3000
+    max_output: 400
+    params: { temperature: 0.2 }
+  mid:    # summaries, extraction, quarantined reader, briefings, facts, light chat
+    primary: openai/gpt-oss-20b
+    fallbacks: [llama-3.1-8b-instant]
+    max_input: 4500
+    max_output: 1200
+    params: { reasoning_effort: low }
+  max:    # planning, mentor/critic depth, multi-step tool use
+    primary: openai/gpt-oss-120b
+    fallbacks: [llama-3.3-70b-versatile, openai/gpt-oss-20b]
+    max_input: 4800
+    max_output: 1800
+    params: { reasoning_effort: medium }
+limits:   # free-plan seed values; real values come from response headers. VERIFY in the Groq console
+  openai/gpt-oss-120b: { rpm: 30, rpd: 1000, tpm: 8000, tpd: 200000 }
+  openai/gpt-oss-20b:  { rpm: 30, rpd: 1000, tpm: 8000, tpd: 200000 }
+  llama-3.1-8b-instant:    { rpm: 30, rpd: null, tpm: null, tpd: null }
+  llama-3.3-70b-versatile: { rpm: 30, rpd: null, tpm: null, tpd: null }
