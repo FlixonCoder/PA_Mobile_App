@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
@@ -6,7 +7,6 @@ import {
   FlatList,
   Linking,
   Pressable,
-  SafeAreaView,
   StyleSheet,
   Text,
   View,
@@ -23,7 +23,11 @@ import {
 } from '@/api/queries/gmail';
 import { supabase } from '@/api/supabase';
 import { ActionCard } from '@/components/ActionCard';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { ScreenShell } from '@/components/ui/ScreenShell';
 import { useUIStore } from '@/store/ui';
+import { colors, radius, space } from '@/theme/tokens';
 import type { ActionCardData, EmailDigest } from '@/types/db';
 
 type FilterMode = 'all' | 'high' | 'flagged';
@@ -111,21 +115,24 @@ export default function MailDigestScreen() {
     void Linking.openURL(url);
   }
 
+  const _unusedRouter = router;
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.navBar}>
-        <Pressable onPress={() => router.back()}>
-          <Text style={styles.backText}>‹ Back</Text>
-        </Pressable>
-        <Text style={styles.navTitle}>Mail Digest</Text>
-        <Pressable
-          style={styles.syncBtn}
-          onPress={() => void handleRefresh()}
-          disabled={syncing}
-        >
-          <Text style={styles.syncBtnText}>{syncing ? 'Syncing...' : 'Sync'}</Text>
-        </Pressable>
-      </View>
+    <ScreenShell>
+      <ScreenHeader
+        title="Mail Digest"
+        subtitle={status?.connected ? status.email ?? 'Connected' : 'Read-only triage'}
+        showBack
+        rightSlot={
+          <Pressable
+            style={styles.syncBtn}
+            onPress={() => void handleRefresh()}
+            disabled={syncing}
+          >
+            <Ionicons name="refresh-outline" size={14} color={colors.text} />
+            <Text style={styles.syncBtnText}>{syncing ? 'Syncing' : 'Sync'}</Text>
+          </Pressable>
+        }
+      />
 
       {status?.status === 'needs_reauth' ? (
         <View style={styles.reauthBanner}>
@@ -178,11 +185,13 @@ export default function MailDigestScreen() {
         }
         ListEmptyComponent={
           isLoading ? (
-            <ActivityIndicator style={styles.loader} color="#60A5FA" />
+            <ActivityIndicator style={styles.loader} color={colors.accent} />
           ) : (
-            <Text style={styles.emptyText}>
-              No email digests stored. Raw message bodies are never stored on the server.
-            </Text>
+            <EmptyState
+              icon="mail-open-outline"
+              title="No email digests"
+              description="Raw email bodies are never persisted. Sync Gmail to inspect VIP and priority digests."
+            />
           )
         }
         renderItem={({ item }) => (
@@ -234,103 +243,83 @@ export default function MailDigestScreen() {
           </View>
         )}
       />
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0B0D12',
-  },
-  navBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
-  },
-  backText: {
-    color: '#93C5FD',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  navTitle: {
-    color: '#F3F4F6',
-    fontSize: 16,
-    fontWeight: '700',
-  },
   syncBtn: {
-    backgroundColor: '#1E293B',
-    borderColor: '#334155',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 8,
+    borderRadius: radius.pill,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 7,
   },
   syncBtnText: {
-    color: '#93C5FD',
+    color: colors.text,
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   reauthBanner: {
-    backgroundColor: '#3B181A',
-    borderBottomWidth: 1,
-    borderBottomColor: '#991B1B',
-    padding: 12,
+    backgroundColor: colors.dangerSoft,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.dangerBorder,
+    padding: space.md,
     gap: 4,
   },
   reauthTitle: {
-    color: '#FCA5A5',
+    color: colors.danger,
     fontSize: 13,
     fontWeight: '700',
   },
   reauthCopy: {
-    color: '#FECACA',
+    color: colors.textSecondary,
     fontSize: 12,
     lineHeight: 16,
   },
   infoBanner: {
-    backgroundColor: '#172033',
-    borderBottomWidth: 1,
-    borderBottomColor: '#2B3B5E',
-    padding: 12,
+    backgroundColor: colors.surface,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+    padding: space.md,
   },
   infoCopy: {
-    color: '#BFDBFE',
+    color: colors.textSecondary,
     fontSize: 12,
-    lineHeight: 16,
+    lineHeight: 17,
   },
   filterRow: {
     flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    gap: space.sm,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
   },
   filterPill: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
   filterPillActive: {
-    backgroundColor: '#1E3A8A',
-    borderColor: '#60A5FA',
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accentBorder,
   },
   filterText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },
   filterTextActive: {
-    color: '#DBEAFE',
+    color: colors.accent,
   },
   listContent: {
-    paddingHorizontal: 14,
+    paddingHorizontal: space.lg,
     paddingBottom: 40,
     gap: 10,
   },
@@ -339,7 +328,7 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   sectionTitle: {
-    color: '#9CA3AF',
+    color: colors.textMuted,
     fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
@@ -348,18 +337,12 @@ const styles = StyleSheet.create({
   loader: {
     marginTop: 24,
   },
-  emptyText: {
-    color: '#6B7280',
-    textAlign: 'center',
-    fontSize: 13,
-    marginTop: 32,
-  },
   card: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.md,
+    padding: 13,
     gap: 6,
   },
   cardTop: {
@@ -368,19 +351,19 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   impBadge: {
-    color: '#93C5FD',
+    color: colors.info,
     fontSize: 10,
     fontWeight: '700',
   },
   impHigh: {
-    color: '#FBBF24',
+    color: colors.accent,
   },
   impLow: {
-    color: '#6B7280',
+    color: colors.textMuted,
   },
   flagBadge: {
-    color: '#FCA5A5',
-    backgroundColor: '#450A0A',
+    color: colors.danger,
+    backgroundColor: colors.dangerSoft,
     borderRadius: 6,
     paddingHorizontal: 6,
     paddingVertical: 2,
@@ -389,21 +372,21 @@ const styles = StyleSheet.create({
   },
   timeText: {
     marginLeft: 'auto',
-    color: '#6B7280',
+    color: colors.textMuted,
     fontSize: 11,
   },
   senderText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },
   subjectText: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 14,
     fontWeight: '700',
   },
   summaryText: {
-    color: '#D1D5DB',
+    color: colors.textSecondary,
     fontSize: 13,
     lineHeight: 18,
   },
@@ -412,11 +395,11 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   metaItem: {
-    color: '#93C5FD',
+    color: colors.accent,
     fontSize: 12,
   },
   deadlineText: {
-    color: '#FCD34D',
+    color: colors.warning,
     fontSize: 12,
     fontWeight: '600',
   },
@@ -426,15 +409,15 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   gmailBtn: {
-    backgroundColor: '#172033',
-    borderColor: '#2B3B5E',
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 10,
+    borderRadius: radius.pill,
+    paddingHorizontal: 11,
     paddingVertical: 5,
   },
   gmailBtnText: {
-    color: '#93C5FD',
+    color: colors.text,
     fontSize: 11,
     fontWeight: '600',
   },

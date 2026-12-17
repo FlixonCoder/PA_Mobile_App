@@ -9,13 +9,20 @@ from pydantic import BaseModel, Field
 
 from app.llm.router import ToolsetName
 
-LOW_RISK_CREATE_TOOLS = frozenset({"create_task", "create_event", "append_to_project"})
+LOW_RISK_CREATE_TOOLS = frozenset(
+    {"create_task", "create_event", "create_project", "append_to_project"}
+)
+
+
+class DashboardOverviewArgs(BaseModel):
+    include_archived: bool = False
 
 
 class ListTasksArgs(BaseModel):
     status: Literal["todo", "in_progress", "done", "dropped"] | None = None
     project_id: str | None = None
-    limit: int = Field(default=10, ge=1, le=10)
+    include_deleted: bool = False
+    limit: int = Field(default=25, ge=1, le=50)
 
 
 class CreateTaskArgs(BaseModel):
@@ -77,7 +84,8 @@ class TaskIdArgs(BaseModel):
 class ListEventsArgs(BaseModel):
     start_after: str | None = None
     start_before: str | None = None
-    limit: int = Field(default=10, ge=1, le=10)
+    project_id: str | None = None
+    limit: int = Field(default=25, ge=1, le=50)
 
 
 class CreateEventArgs(BaseModel):
@@ -123,7 +131,8 @@ class FindFreeSlotsArgs(BaseModel):
 
 class ListProjectsArgs(BaseModel):
     status: Literal["not_started", "active", "paused", "done"] | None = None
-    limit: int = Field(default=10, ge=1, le=10)
+    include_archived: bool = False
+    limit: int = Field(default=50, ge=1, le=50)
 
 
 class ProjectIdArgs(BaseModel):
@@ -132,22 +141,93 @@ class ProjectIdArgs(BaseModel):
 
 class CreateProjectArgs(BaseModel):
     title: str = Field(min_length=1, max_length=200)
-    icon: str | None = Field(default="📌", max_length=8)
-    status: Literal["not_started", "active", "paused", "done"] = "not_started"
+    icon: str | None = Field(default=None, max_length=8)
+    status: Literal["not_started", "active", "paused", "done"] = "active"
     priority: int = Field(default=3, ge=1, le=4)
+    due_date: str | None = None
+    tags: list[str] = Field(default_factory=list, max_length=8)
+    initial_notes: str | None = Field(default=None, max_length=4000)
 
 
 class UpdateProjectArgs(BaseModel):
     project_id: str = Field(min_length=1)
     title: str | None = Field(default=None, min_length=1, max_length=200)
+    icon: str | None = Field(default=None, max_length=8)
     status: Literal["not_started", "active", "paused", "done"] | None = None
     priority: int | None = Field(default=None, ge=1, le=4)
+    due_date: str | None = None
+    tags: list[str] | None = Field(default=None, max_length=8)
+    archived: bool | None = None
 
 
 class AppendToProjectArgs(BaseModel):
     project_id: str = Field(min_length=1)
     text: str = Field(min_length=1, max_length=2000)
     block_type: Literal["text", "h2", "bullet", "todo", "quote", "callout"] = "text"
+
+
+class UpdateProjectBlockArgs(BaseModel):
+    block_id: str = Field(min_length=1)
+    text: str | None = Field(default=None, min_length=1, max_length=2000)
+    block_type: Literal["text", "h2", "bullet", "todo", "quote", "callout"] | None = None
+    checked: bool | None = None
+
+
+class DeleteProjectBlockArgs(BaseModel):
+    block_id: str = Field(min_length=1)
+
+
+class ListMemoryFactsArgs(BaseModel):
+    limit: int = Field(default=50, ge=1, le=50)
+
+
+class UpdateMemoryFactArgs(BaseModel):
+    fact_id: str = Field(min_length=1)
+    statement: str | None = Field(default=None, min_length=2, max_length=400)
+    category: (
+        Literal[
+            "preference",
+            "person",
+            "goal",
+            "routine",
+            "decision",
+            "profile",
+            "commitment",
+            "other",
+        ]
+        | None
+    ) = None
+    importance: int | None = Field(default=None, ge=1, le=5)
+    pinned: bool | None = None
+
+
+class EmptyArgs(BaseModel):
+    pass
+
+
+class AddNewsSourceArgs(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    url: str = Field(min_length=8, max_length=500)
+    topics: list[str] = Field(default_factory=list, max_length=8)
+    link_selector: str | None = Field(default=None, max_length=200)
+
+
+class ToggleNewsSourceArgs(BaseModel):
+    source_id: str = Field(min_length=1)
+    enabled: bool
+
+
+class DeleteNewsSourceArgs(BaseModel):
+    source_id: str = Field(min_length=1)
+
+
+class UpdateProfileSettingsArgs(BaseModel):
+    display_name: str | None = Field(default=None, max_length=120)
+    timezone: str | None = Field(default=None, max_length=64)
+    news_topics: list[str] | None = Field(default=None, max_length=20)
+    quiet_hours_enabled: bool | None = None
+    quiet_hours_start: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    quiet_hours_end: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
 
 
 class SearchMemoryArgs(BaseModel):
@@ -196,12 +276,14 @@ class WebSearchArgs(BaseModel):
 
 
 TOOL_ARG_MODELS: dict[str, type[BaseModel]] = {
+    "get_dashboard_overview": DashboardOverviewArgs,
     "list_tasks": ListTasksArgs,
     "get_task": TaskIdArgs,
     "create_task": CreateTaskArgs,
     "update_task": UpdateTaskArgs,
     "complete_task": TaskIdArgs,
     "delete_task": TaskIdArgs,
+    "restore_task": TaskIdArgs,
     "list_events": ListEventsArgs,
     "get_event": EventIdArgs,
     "create_event": CreateEventArgs,
@@ -212,13 +294,24 @@ TOOL_ARG_MODELS: dict[str, type[BaseModel]] = {
     "get_project": ProjectIdArgs,
     "create_project": CreateProjectArgs,
     "update_project": UpdateProjectArgs,
+    "delete_project": ProjectIdArgs,
     "append_to_project": AppendToProjectArgs,
+    "update_project_block": UpdateProjectBlockArgs,
+    "delete_project_block": DeleteProjectBlockArgs,
+    "list_memory_facts": ListMemoryFactsArgs,
+    "update_memory_fact": UpdateMemoryFactArgs,
     "search_memory": SearchMemoryArgs,
     "remember": RememberArgs,
     "forget": ForgetArgs,
     "get_email_digest": GetEmailDigestArgs,
     "read_email": ReadEmailArgs,
     "get_news": GetNewsArgs,
+    "list_news_sources": EmptyArgs,
+    "add_news_source": AddNewsSourceArgs,
+    "toggle_news_source": ToggleNewsSourceArgs,
+    "delete_news_source": DeleteNewsSourceArgs,
+    "get_profile_settings": EmptyArgs,
+    "update_profile_settings": UpdateProfileSettingsArgs,
     "web_search": WebSearchArgs,
 }
 
@@ -228,23 +321,36 @@ WRITE_TOOLS = frozenset(
         "update_task",
         "complete_task",
         "delete_task",
+        "restore_task",
         "create_event",
         "update_event",
         "delete_event",
         "create_project",
         "update_project",
+        "delete_project",
         "append_to_project",
+        "update_project_block",
+        "delete_project_block",
         "remember",
+        "update_memory_fact",
         "forget",
+        "add_news_source",
+        "toggle_news_source",
+        "delete_news_source",
+        "update_profile_settings",
     }
 )
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
-    "list_tasks": "List user's tasks/commitments (max 10).",
+    "get_dashboard_overview": (
+        "Fetch full user dashboard snapshot: profile/timezone, ALL projects (up to 50), "
+        "tasks, upcoming events, and recent mail summary."
+    ),
+    "list_tasks": "List user's tasks/commitments (up to 50, optionally filtered or deleted).",
     "get_task": "Get full details (including notes, tags, recurrence, schedule) of a task.",
     "create_task": (
         "Create a task or commitment (owed_by_me/owed_to_me), optionally with notes, "
-        "schedule, recurrence, or remind_offsets."
+        "schedule, project_id, recurrence, or remind_offsets."
     ),
     "update_task": (
         "Update any single parameter or notes/brief on a task by task_id "
@@ -252,11 +358,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "complete_task": "Mark a task done by task_id.",
     "delete_task": "Soft-delete a task by task_id.",
-    "list_events": "List calendar events/meetings in optional UTC range (max 10).",
+    "restore_task": "Restore a recently soft-deleted task by task_id.",
+    "list_events": "List calendar events/meetings in optional UTC range or project_id (up to 50).",
     "get_event": "Get full details (including description/meeting notes) of an event.",
     "create_event": (
-        "Create an internal calendar event/meeting (UTC ISO start_at/end_at), "
-        "including description/notes, location, recurrence, and remind_offsets."
+        "Create a calendar event/meeting (ISO-8601 start_at/end_at with offset or UTC), "
+        "including description/notes, location, project_id, recurrence, and remind_offsets."
     ),
     "update_event": (
         "Update any single parameter of a calendar meeting/event by event_id "
@@ -264,12 +371,20 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "recurrence, remind_offsets, project_id, or clear_fields)."
     ),
     "delete_event": "Soft-delete a calendar event by event_id.",
-    "find_free_slots": "Find free time slots on YYYY-MM-DD in Asia/Kolkata.",
-    "list_projects": "List active projects (max 10).",
-    "get_project": "Get project properties and blocks by project_id.",
-    "create_project": "Create a new project page.",
-    "update_project": "Update project status, priority, or title.",
-    "append_to_project": "Append a text/todo/bullet block to a project.",
+    "find_free_slots": "Find free time slots on YYYY-MM-DD in the user's timezone.",
+    "list_projects": "List ALL projects (up to 50, active by default or include_archived=true).",
+    "get_project": "Get project properties, content blocks, linked tasks, and linked events.",
+    "create_project": (
+        "Create a single project page (reuses existing active project if same title exists; "
+        "never call twice for one project). Optionally accepts initial_notes."
+    ),
+    "update_project": "Update project title, status, priority, icon, due_date, tags, or archived.",
+    "delete_project": "Archive/remove a project by project_id.",
+    "append_to_project": "Append a text/todo/bullet/h2/quote/callout block to a project.",
+    "update_project_block": "Edit an existing project block's text, type, or todo checked state.",
+    "delete_project_block": "Delete a block from a project by block_id.",
+    "list_memory_facts": "List all active stored memory facts (up to 50).",
+    "update_memory_fact": "Update statement, category, importance, or pin status of a memory fact.",
     "search_memory": "Hybrid search across stored chats, facts, tasks, events, projects.",
     "remember": "Store a durable user fact.",
     "forget": "Delete matching stored user facts.",
@@ -282,6 +397,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "get_news": (
         "Fetch top stored news digests (optionally filtered by topic, auto-refreshing if stale)."
     ),
+    "list_news_sources": "List configured news feed sources.",
+    "add_news_source": "Add a news source URL and optional CSS link_selector.",
+    "toggle_news_source": "Enable or disable a news source by source_id.",
+    "delete_news_source": "Delete a news source by source_id.",
+    "get_profile_settings": "Get user profile, timezone, quiet hours, and news topics.",
+    "update_profile_settings": "Update display_name, timezone, news_topics, or quiet hours.",
     "web_search": (
         "Search the live web (20s cap), returning numbered sources and evidence digest."
     ),
@@ -289,12 +410,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
 
 PLANNER_TOOLS = frozenset(
     {
+        "get_dashboard_overview",
         "list_tasks",
         "get_task",
         "create_task",
         "update_task",
         "complete_task",
         "delete_task",
+        "restore_task",
         "list_events",
         "get_event",
         "create_event",
@@ -305,17 +428,30 @@ PLANNER_TOOLS = frozenset(
         "get_project",
         "create_project",
         "update_project",
+        "delete_project",
         "append_to_project",
+        "update_project_block",
+        "delete_project_block",
+        "get_profile_settings",
+        "update_profile_settings",
     }
 )
 INFO_TOOLS = frozenset(
     {
+        "get_dashboard_overview",
+        "list_memory_facts",
+        "update_memory_fact",
         "search_memory",
         "remember",
         "forget",
         "get_email_digest",
         "read_email",
         "get_news",
+        "list_news_sources",
+        "add_news_source",
+        "toggle_news_source",
+        "delete_news_source",
+        "get_profile_settings",
         "web_search",
     }
 )
@@ -433,10 +569,10 @@ def classify_write_risk(
     return "high"
 
 
-def compact_tool_result(data: Any, *, max_tokens: int = 500) -> str:
-    """Cap lists at 10 items and truncate serialized JSON to <= 500 tokens."""
+def compact_tool_result(data: Any, *, max_tokens: int = 1200) -> str:
+    """Cap lists at 50 items and truncate serialized JSON cleanly within budget."""
     if isinstance(data, list):
-        data = data[:10]
+        data = data[:50]
     raw = json.dumps(data, ensure_ascii=True, default=str)
     max_chars = int(max_tokens * 3.5)
     if len(raw) <= max_chars:

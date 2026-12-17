@@ -3,7 +3,6 @@ import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import {
   Pressable,
-  SafeAreaView,
   ScrollView,
   Share,
   StyleSheet,
@@ -35,6 +34,8 @@ import {
 import { useProfile, useUpdateProfile } from '@/api/queries/profile';
 import { useDeletedTasks, useRestoreTask } from '@/api/queries/tasks';
 import { supabase } from '@/api/supabase';
+import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { ScreenShell } from '@/components/ui/ScreenShell';
 import {
   getLocalLockConfig,
   saveAppLockPin,
@@ -43,6 +44,7 @@ import {
 } from '@/lib/lock';
 import { clearPersistedQueryCache } from '@/lib/queryPersistence';
 import { useUIStore } from '@/store/ui';
+import { colors, radius, space } from '@/theme/tokens';
 
 const TIMEZONE_PRESETS = [
   'Asia/Kolkata',
@@ -362,16 +364,10 @@ export default function SettingsScreen() {
   }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.navBar}>
-        <Pressable onPress={() => router.back()}>
-          <Text style={styles.backText}>← More</Text>
-        </Pressable>
-        <Text style={styles.navTitle}>Settings</Text>
-        <View style={styles.spacer} />
-      </View>
+    <ScreenShell>
+      <ScreenHeader title="Settings" subtitle="Profile, privacy & integrations" showBack />
 
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {/* Profile & Timezone (SET-01) */}
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Profile & Timezone</Text>
@@ -793,68 +789,42 @@ export default function SettingsScreen() {
           </Pressable>
         </View>
       </ScrollView>
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0B0D12',
-  },
-  navBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
-  },
-  backText: {
-    color: '#93C5FD',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  navTitle: {
-    color: '#F3F4F6',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  spacer: {
-    width: 56,
-  },
   content: {
-    padding: 16,
+    padding: space.lg,
     paddingBottom: 60,
     gap: 14,
   },
   card: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 16,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.lg,
+    padding: space.lg,
     gap: 10,
   },
   sectionTitle: {
-    color: '#9CA3AF',
-    fontSize: 12,
+    color: colors.textMuted,
+    fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.8,
   },
   label: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },
   input: {
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 10,
-    color: '#F9FAFB',
+    borderRadius: radius.md,
+    color: colors.text,
     fontSize: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -865,24 +835,24 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   pill: {
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: radius.pill,
     paddingHorizontal: 11,
     paddingVertical: 5,
   },
   pillActive: {
-    backgroundColor: '#1E3A8A',
-    borderColor: '#60A5FA',
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accentBorder,
   },
   pillText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },
   pillTextActive: {
-    color: '#DBEAFE',
+    color: colors.accent,
   },
   switchRow: {
     flexDirection: 'row',
@@ -891,7 +861,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   switchLabel: {
-    color: '#E5E7EB',
+    color: colors.text,
     fontSize: 14,
     fontWeight: '600',
   },
@@ -912,32 +882,33 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   primaryBtn: {
-    backgroundColor: '#60A5FA',
-    borderRadius: 10,
+    backgroundColor: colors.ctaBg,
+    borderRadius: radius.pill,
     paddingVertical: 12,
     alignItems: 'center',
     marginTop: 4,
   },
   primaryBtnText: {
-    color: '#0B0D12',
+    color: colors.ctaText,
     fontSize: 14,
     fontWeight: '700',
   },
   secondaryBtn: {
-    backgroundColor: '#1E293B',
-    borderColor: '#334155',
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: radius.pill,
     paddingHorizontal: 14,
     paddingVertical: 11,
+    alignItems: 'center',
   },
   secondaryBtnText: {
-    color: '#93C5FD',
+    color: colors.text,
     fontSize: 13,
     fontWeight: '600',
   },
   mutedText: {
-    color: '#6B7280',
+    color: colors.textMuted,
     fontSize: 13,
   },
   trashRow: {
@@ -949,30 +920,30 @@ const styles = StyleSheet.create({
   },
   trashTitle: {
     flex: 1,
-    color: '#E5E7EB',
+    color: colors.text,
     fontSize: 13,
   },
   restoreBtn: {
-    backgroundColor: '#1E293B',
-    borderRadius: 8,
+    backgroundColor: colors.surfaceElevated,
+    borderRadius: radius.sm,
     paddingHorizontal: 10,
     paddingVertical: 6,
   },
   restoreText: {
-    color: '#93C5FD',
+    color: colors.accent,
     fontSize: 12,
     fontWeight: '600',
   },
   dangerBtn: {
-    backgroundColor: '#2D1619',
-    borderColor: '#7F1D1D',
+    backgroundColor: colors.dangerSoft,
+    borderColor: colors.dangerBorder,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: radius.pill,
     paddingVertical: 12,
     alignItems: 'center',
   },
   dangerText: {
-    color: '#FCA5A5',
+    color: colors.danger,
     fontSize: 14,
     fontWeight: '700',
   },

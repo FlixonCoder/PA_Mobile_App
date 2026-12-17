@@ -4,6 +4,7 @@ import { Stack, useRootNavigationState, useRouter, useSegments } from 'expo-rout
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { isBackendConfigured, pingHealth } from '@/api/backend';
 import { postSyncOpen } from '@/api/chat';
@@ -110,12 +111,12 @@ function AuthGate() {
       <Stack
         screenOptions={{
           headerShown: false,
-          contentStyle: { backgroundColor: '#0B0D12' },
+          contentStyle: { backgroundColor: '#09090B' },
         }}
       />
       {initializing ? (
         <View style={styles.loadingOverlay}>
-          <ActivityIndicator size="large" color="#60A5FA" />
+          <ActivityIndicator size="large" color="#E5A93B" />
         </View>
       ) : null}
       <ToastBanner />
@@ -126,17 +127,19 @@ function AuthGate() {
 
 export default function RootLayout() {
   return (
-    <QueryClientProvider client={queryClient}>
-      <StatusBar style="light" />
-      <AuthGate />
-    </QueryClientProvider>
+    <SafeAreaProvider>
+      <QueryClientProvider client={queryClient}>
+        <StatusBar style="light" />
+        <AuthGate />
+      </QueryClientProvider>
+    </SafeAreaProvider>
   );
 }
 
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#0B0D12',
+    backgroundColor: '#09090B',
   },
   loadingOverlay: {
     position: 'absolute',
@@ -146,7 +149,7 @@ const styles = StyleSheet.create({
     left: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#0B0D12',
+    backgroundColor: '#09090B',
     zIndex: 50,
   },
 });

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  KeyboardAvoidingView,
   Modal,
   Pressable,
   ScrollView,
@@ -9,6 +10,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
   useCreateEvent,
@@ -29,6 +31,7 @@ import {
   rruleToPreset,
 } from '@/lib/recurrence';
 import { useUIStore } from '@/store/ui';
+import { colors, radius } from '@/theme/tokens';
 import type { CalendarEvent } from '@/types/db';
 
 interface EventDetailModalProps {
@@ -59,6 +62,7 @@ export function EventDetailModal({
   const updateEvent = useUpdateEvent();
   const softDeleteEvent = useSoftDeleteEvent();
   const showToast = useUIStore((s) => s.showToast);
+  const insets = useSafeAreaInsets();
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -173,7 +177,7 @@ export function EventDetailModal({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <View style={styles.backdrop}>
+      <KeyboardAvoidingView style={styles.backdrop} behavior="padding">
         <View style={styles.sheet}>
           <View style={styles.header}>
             <Text style={styles.headerTitle}>{event ? 'Edit Event' : 'New Event'}</Text>
@@ -338,7 +342,7 @@ export function EventDetailModal({
             />
           </ScrollView>
 
-          <View style={styles.footer}>
+          <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
             {event ? (
               <Pressable style={styles.deleteBtn} onPress={handleDelete}>
                 <Text style={styles.deleteText}>Delete</Text>
@@ -349,7 +353,7 @@ export function EventDetailModal({
             </Pressable>
           </View>
         </View>
-      </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -357,16 +361,16 @@ export function EventDetailModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.65)',
+    backgroundColor: 'rgba(0,0,0,0.72)',
     justifyContent: 'flex-end',
   },
   sheet: {
     maxHeight: '92%',
-    backgroundColor: '#131722',
+    backgroundColor: colors.surface,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     borderTopWidth: 1,
-    borderColor: '#1F2636',
+    borderColor: colors.borderStrong,
   },
   header: {
     flexDirection: 'row',
@@ -374,16 +378,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: 20,
     paddingVertical: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
   },
   headerTitle: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 17,
     fontWeight: '700',
   },
   closeText: {
-    color: '#93C5FD',
+    color: colors.accent,
     fontSize: 15,
     fontWeight: '600',
   },
@@ -395,17 +399,17 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   label: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
     marginTop: 4,
   },
   input: {
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 10,
-    color: '#F9FAFB',
+    borderRadius: radius.md,
+    color: colors.text,
     fontSize: 14,
     paddingHorizontal: 12,
     paddingVertical: 10,
@@ -421,7 +425,7 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   switchLabel: {
-    color: '#E5E7EB',
+    color: colors.text,
     fontSize: 14,
     fontWeight: '600',
   },
@@ -442,66 +446,67 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   pill: {
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 6,
     marginRight: 6,
   },
   pillActive: {
-    backgroundColor: '#1E3A8A',
-    borderColor: '#60A5FA',
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accentBorder,
   },
   pillText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },
   pillTextActive: {
-    color: '#DBEAFE',
+    color: colors.accent,
   },
   errorBox: {
-    backgroundColor: '#2D1619',
-    borderColor: '#7F1D1D',
+    backgroundColor: colors.dangerSoft,
+    borderColor: colors.dangerBorder,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: radius.md,
     padding: 10,
   },
   errorText: {
-    color: '#FCA5A5',
+    color: colors.danger,
     fontSize: 13,
   },
   footer: {
     flexDirection: 'row',
     gap: 12,
-    padding: 16,
-    borderTopWidth: 1,
-    borderTopColor: '#1F2636',
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
   },
   deleteBtn: {
-    backgroundColor: '#2D1619',
-    borderColor: '#7F1D1D',
+    backgroundColor: colors.dangerSoft,
+    borderColor: colors.dangerBorder,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: radius.pill,
     paddingHorizontal: 18,
     paddingVertical: 12,
   },
   deleteText: {
-    color: '#FCA5A5',
+    color: colors.danger,
     fontSize: 14,
     fontWeight: '700',
   },
   saveBtn: {
     flex: 1,
-    backgroundColor: '#60A5FA',
-    borderRadius: 10,
+    backgroundColor: colors.ctaBg,
+    borderRadius: radius.pill,
     paddingVertical: 12,
     alignItems: 'center',
   },
   saveText: {
-    color: '#0B0D12',
+    color: colors.ctaText,
     fontSize: 15,
     fontWeight: '700',
   },

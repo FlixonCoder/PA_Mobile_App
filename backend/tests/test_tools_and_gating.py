@@ -39,6 +39,8 @@ class GatingFakeDB(SupabaseRestClient):
             "pending_actions": [],
             "audit_log": [],
             "memory_facts": [],
+            "profiles": [],
+            "email_digests": [],
         }
         self._audit_id = 0
 
@@ -55,7 +57,16 @@ class GatingFakeDB(SupabaseRestClient):
             if k in ("select", "order", "limit"):
                 continue
             if expr.startswith("eq."):
-                rows = [r for r in rows if str(r.get(k)) == expr[3:]]
+                target = expr[3:]
+                rows = [
+                    r
+                    for r in rows
+                    if (
+                        str(r.get(k)).lower() == target.lower()
+                        if isinstance(r.get(k), bool)
+                        else str(r.get(k)) == target
+                    )
+                ]
             elif expr == "is.null":
                 rows = [r for r in rows if r.get(k) is None]
         if params.get("order") == "id.desc":
@@ -82,6 +93,9 @@ class GatingFakeDB(SupabaseRestClient):
             row.setdefault("expires_at", (datetime.now(UTC) + timedelta(hours=24)).isoformat())
         if table in ("tasks", "events"):
             row.setdefault("deleted_at", None)
+        if table == "projects":
+            row.setdefault("archived", False)
+            row.setdefault("updated_at", datetime.now(UTC).isoformat())
         self.tables.setdefault(table, []).append(row)
         return [dict(row)]
 
@@ -470,3 +484,165 @@ async def test_individual_event_and_task_field_edits_notes_and_undo() -> None:
     )
     assert db.tables["tasks"][0]["recurrence"] is None
     assert db.tables["tasks"][0]["notes"] is None
+
+
+def test_calendar_reference_weekday_and_next_week_precision() -> None:
+    from app.agents.prompts import build_calendar_reference
+
+    # Thu 2026-12-17 18:23Z == Thu 2026-12-17 23:53 IST (+05:30)
+    ref = build_calendar_reference(
+        "Asia/Kolkata",
+        now_utc=datetime(2026, 12, 17, 18, 23, tzinfo=UTC),
+        days=14,
+    )
+    assert "Thursday, 2026-12-17 23:53 (+05:30)" in ref
+    assert "Today: Thu 2026-12-17" in ref
+    assert "Tomorrow: Fri 2026-12-18" in ref
+    assert "Next week: Thu 2026-12-24" in ref
+
+
+@pytest.mark.asyncio
+async def test_duplicate_create_project_blocked_and_linked_to_event() -> None:
+    db = GatingFakeDB()
+    executor = ToolExecutor(db, LocalEmbedder())
+    registry = load_model_registry(MODELS_YAML)
+    pool = KeyPool({"k1": SecretStr("fake-" + "key")}, registry)
+    groq = GroqClient(pool, registry)
+    uid = uuid4()
+
+    with respx.mock(assert_all_called=True) as mock:
+        mock.post(GROQ_CHAT_URL).mock(
+            side_effect=[
+                # Round 1: model tries to create the SAME project 3 times
+                httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": "",
+                                    "tool_calls": [
+                                        {
+                                            "id": "c1",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "create_project",
+                                                "arguments": json.dumps(
+                                                    {
+                                                        "title": "Zarir Sync",
+                                                        "initial_notes": "Discuss Q1 roadmap",
+                                                    }
+                                                ),
+                                            },
+                                        },
+                                        {
+                                            "id": "c2",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "create_project",
+                                                "arguments": json.dumps(
+                                                    {
+                                                        "title": "Zarir Sync",
+                                                        "initial_notes": "Discuss Q1 roadmap",
+                                                    }
+                                                ),
+                                            },
+                                        },
+                                        {
+                                            "id": "c3",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "create_project",
+                                                "arguments": json.dumps(
+                                                    {
+                                                        "title": "zarir sync",
+                                                        "priority": 1,
+                                                    }
+                                                ),
+                                            },
+                                        },
+                                    ],
+                                }
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 50, "completion_tokens": 30},
+                    },
+                ),
+                # Round 2: links event using returned project_id
+                httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {
+                                "message": {
+                                    "content": "",
+                                    "tool_calls": [
+                                        {
+                                            "id": "c4",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "create_event",
+                                                "arguments": json.dumps(
+                                                    {
+                                                        "title": "Meeting with Zarir",
+                                                        "start_at": "2026-12-24T14:00:00+05:30",
+                                                        "end_at": "2026-12-24T15:00:00+05:30",
+                                                    }
+                                                ),
+                                            },
+                                        }
+                                    ],
+                                }
+                            }
+                        ],
+                        "usage": {"prompt_tokens": 60, "completion_tokens": 20},
+                    },
+                ),
+                httpx.Response(
+                    200,
+                    json={
+                        "choices": [
+                            {"message": {"content": "Created Zarir Sync and scheduled Thursday."}}
+                        ],
+                        "usage": {"prompt_tokens": 70, "completion_tokens": 12},
+                    },
+                ),
+            ]
+        )
+
+        reply, cards, _usage = await executor.run_tool_loop(
+            uid,
+            messages=[{"role": "user", "content": "Create Zarir Sync project and Thu meeting"}],
+            tier="max",
+            toolset="all",
+            tainted=False,
+            groq=groq,
+            reasoning_effort="low",
+        )
+
+    assert "Created" in reply
+    assert len(db.tables["projects"]) == 1
+    assert len(db.tables["project_blocks"]) == 1
+    assert len(db.tables["events"]) == 1
+    assert len(cards) == 2
+    await groq.close()
+
+
+@pytest.mark.asyncio
+async def test_list_projects_returns_all_over_ten_and_dashboard_overview() -> None:
+    db = GatingFakeDB()
+    executor = ToolExecutor(db, LocalEmbedder())
+    uid = uuid4()
+    for i in range(15):
+        await db.insert(
+            "projects",
+            {"user_id": str(uid), "title": f"Project {i}", "status": "active"},
+        )
+    await db.insert("tasks", {"user_id": str(uid), "title": "Check dashboard", "status": "todo"})
+
+    projects_res = await executor.execute_read_tool(uid, "list_projects", {"limit": 50})
+    assert len(projects_res) == 15
+
+    overview = await executor.execute_read_tool(uid, "get_dashboard_overview", {})
+    assert len(overview["projects"]) == 15
+    assert len(overview["tasks"]) == 1

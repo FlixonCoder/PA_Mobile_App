@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
 import {
   Pressable,
@@ -12,6 +13,8 @@ import { Calendar, DateData } from 'react-native-calendars';
 import { useEvents } from '@/api/queries/events';
 import { useTimezone } from '@/api/queries/profile';
 import { useTasks } from '@/api/queries/tasks';
+import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { ScreenShell } from '@/components/ui/ScreenShell';
 import { EventDetailModal } from '@/features/calendar/EventDetailModal';
 import { TaskDetailModal } from '@/features/tasks/TaskDetailModal';
 import {
@@ -22,16 +25,17 @@ import {
 } from '@/lib/dates';
 import { ExpandedEventOccurrence, expandEventOccurrences } from '@/lib/recurrence';
 import { useUIStore } from '@/store/ui';
+import { colors, radius, space } from '@/theme/tokens';
 import type { CalendarEvent, Task } from '@/types/db';
 
 type ViewMode = 'month' | 'week' | 'day';
 
-const DAY_HOURS = Array.from({ length: 18 }, (_, i) => i + 6); // 06:00 - 23:00
+const DAY_HOURS = Array.from({ length: 18 }, (_, i) => i + 6);
 
 function getWeekDates(centerDateKey: string): string[] {
   const [y, m, d] = centerDateKey.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
-  const dayOfWeek = dt.getUTCDay(); // 0 Sun .. 6 Sat
+  const dayOfWeek = dt.getUTCDay();
   const mondayOffset = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
   return Array.from({ length: 7 }, (_, i) =>
     addDaysToDateKey(centerDateKey, mondayOffset + i),
@@ -55,7 +59,6 @@ export default function CalendarScreen() {
   const [editingTask, setEditingTask] = useState<Task | null>(null);
   const [taskModalVisible, setTaskModalVisible] = useState(false);
 
-  // Compute expansion range covering visible month +/- buffer
   const rangeBounds = useMemo(() => {
     const startKey = addDaysToDateKey(selectedDate, -35);
     const endKey = addDaysToDateKey(selectedDate, 45);
@@ -104,16 +107,16 @@ export default function CalendarScreen() {
 
     for (const [dateKey] of occurrencesByDate) {
       marks[dateKey] = marks[dateKey] ?? { dots: [] };
-      marks[dateKey].dots.push({ key: 'event', color: '#60A5FA' });
+      marks[dateKey].dots.push({ key: 'event', color: colors.accent });
     }
     for (const [dateKey] of tasksByDate) {
       marks[dateKey] = marks[dateKey] ?? { dots: [] };
-      marks[dateKey].dots.push({ key: 'task', color: '#34D399' });
+      marks[dateKey].dots.push({ key: 'task', color: colors.success });
     }
     marks[selectedDate] = {
       ...(marks[selectedDate] ?? { dots: [] }),
       selected: true,
-      selectedColor: '#1E3A8A',
+      selectedColor: colors.accent,
     };
     return marks;
   }, [occurrencesByDate, tasksByDate, selectedDate]);
@@ -123,9 +126,25 @@ export default function CalendarScreen() {
   const weekDates = useMemo(() => getWeekDates(selectedDate), [selectedDate]);
 
   return (
-    <View style={styles.container}>
-      {/* Controls bar */}
-      <View style={styles.topBar}>
+    <ScreenShell edges={['top', 'left', 'right']}>
+      <ScreenHeader
+        title="Calendar"
+        subtitle={timezone}
+        rightSlot={
+          <Pressable
+            style={({ pressed }) => [styles.headerCta, pressed && styles.headerCtaPressed]}
+            onPress={() => {
+              setEditingEvent(null);
+              setEventModalVisible(true);
+            }}
+          >
+            <Ionicons name="add" size={18} color={colors.ctaText} />
+            <Text style={styles.headerCtaText}>Event</Text>
+          </Pressable>
+        }
+      />
+
+      <View style={styles.controlsBar}>
         <View style={styles.segmented}>
           {(['month', 'week', 'day'] as const).map((mode) => (
             <Pressable
@@ -145,22 +164,15 @@ export default function CalendarScreen() {
             style={[styles.layerChip, showEvents && styles.layerChipEvent]}
             onPress={() => setShowEvents((v) => !v)}
           >
+            <View style={[styles.dotLegend, { backgroundColor: colors.accent }]} />
             <Text style={styles.layerText}>Events</Text>
           </Pressable>
           <Pressable
             style={[styles.layerChip, showTasks && styles.layerChipTask]}
             onPress={() => setShowTasks((v) => !v)}
           >
+            <View style={[styles.dotLegend, { backgroundColor: colors.success }]} />
             <Text style={styles.layerText}>Tasks</Text>
-          </Pressable>
-          <Pressable
-            style={styles.addEventBtn}
-            onPress={() => {
-              setEditingEvent(null);
-              setEventModalVisible(true);
-            }}
-          >
-            <Text style={styles.addEventText}>+ Event</Text>
           </Pressable>
         </View>
       </View>
@@ -173,6 +185,7 @@ export default function CalendarScreen() {
               void refetchEvents();
               void refetchTasks();
             }}
+            tintColor={colors.accent}
           />
         }
         contentContainerStyle={styles.scrollContent}
@@ -184,16 +197,16 @@ export default function CalendarScreen() {
             markingType="multi-dot"
             markedDates={markedDates}
             theme={{
-              backgroundColor: '#0B0D12',
-              calendarBackground: '#131722',
-              textSectionTitleColor: '#9CA3AF',
-              selectedDayBackgroundColor: '#1E3A8A',
-              selectedDayTextColor: '#FFFFFF',
-              todayTextColor: '#60A5FA',
-              dayTextColor: '#E5E7EB',
-              textDisabledColor: '#4B5563',
-              monthTextColor: '#F3F4F6',
-              arrowColor: '#60A5FA',
+              backgroundColor: colors.bg,
+              calendarBackground: colors.bgSubtle,
+              textSectionTitleColor: colors.textMuted,
+              selectedDayBackgroundColor: colors.accent,
+              selectedDayTextColor: colors.ctaText,
+              todayTextColor: colors.accent,
+              dayTextColor: colors.text,
+              textDisabledColor: colors.textMuted,
+              monthTextColor: colors.text,
+              arrowColor: colors.accent,
             }}
             style={styles.calendar}
           />
@@ -211,10 +224,19 @@ export default function CalendarScreen() {
                   style={[styles.weekDay, isSelected && styles.weekDayActive]}
                   onPress={() => setSelectedDate(dKey)}
                 >
-                  <Text style={styles.weekDayLabel}>{dKey.slice(5)}</Text>
+                  <Text style={[styles.weekDayLabel, isSelected && styles.weekDayLabelActive]}>
+                    {dKey.slice(5)}
+                  </Text>
                   <View style={styles.dotRow}>
-                    {hasEvt ? <View style={[styles.dot, { backgroundColor: '#60A5FA' }]} /> : null}
-                    {hasTsk ? <View style={[styles.dot, { backgroundColor: '#34D399' }]} /> : null}
+                    {hasEvt ? (
+                      <View
+                        style={[
+                          styles.dot,
+                          { backgroundColor: isSelected ? colors.ctaText : colors.accent },
+                        ]}
+                      />
+                    ) : null}
+                    {hasTsk ? <View style={[styles.dot, { backgroundColor: colors.success }]} /> : null}
                   </View>
                 </Pressable>
               );
@@ -230,7 +252,7 @@ export default function CalendarScreen() {
               .map((occ) => (
                 <Pressable
                   key={occ.occurrenceKey}
-                  style={styles.eventCard}
+                  style={styles.eventRow}
                   onPress={() => {
                     setEditingEvent(occ.event);
                     setEventModalVisible(true);
@@ -244,7 +266,9 @@ export default function CalendarScreen() {
             {DAY_HOURS.map((hour) => {
               const hourStr = String(hour).padStart(2, '0');
               const hourEvents = selectedOccurrences.filter(
-                (o) => !o.event.all_day && Number(formatTimeShort(o.start, timezone).slice(0, 2)) === hour,
+                (o) =>
+                  !o.event.all_day &&
+                  Number(formatTimeShort(o.start, timezone).slice(0, 2)) === hour,
               );
               const hourTasks = selectedTasks.filter(
                 (t) =>
@@ -260,7 +284,7 @@ export default function CalendarScreen() {
                     {hourEvents.map((occ) => (
                       <Pressable
                         key={occ.occurrenceKey}
-                        style={styles.eventCard}
+                        style={styles.eventRow}
                         onPress={() => {
                           setEditingEvent(occ.event);
                           setEventModalVisible(true);
@@ -268,20 +292,21 @@ export default function CalendarScreen() {
                       >
                         <Text style={styles.itemTitle}>{occ.event.title}</Text>
                         <Text style={styles.itemMeta}>
-                          {formatTimeShort(occ.start, timezone)} – {formatTimeShort(occ.end, timezone)}
+                          {formatTimeShort(occ.start, timezone)} –{' '}
+                          {formatTimeShort(occ.end, timezone)}
                         </Text>
                       </Pressable>
                     ))}
                     {hourTasks.map((t) => (
                       <Pressable
                         key={t.id}
-                        style={styles.taskCard}
+                        style={styles.taskRow}
                         onPress={() => {
                           setEditingTask(t);
                           setTaskModalVisible(true);
                         }}
                       >
-                        <Text style={styles.itemTitle}>✓ {t.title}</Text>
+                        <Text style={styles.itemTitle}>{t.title}</Text>
                       </Pressable>
                     ))}
                   </View>
@@ -293,13 +318,13 @@ export default function CalendarScreen() {
           <View style={styles.agendaBox}>
             <Text style={styles.agendaHeading}>Agenda · {selectedDate}</Text>
             {selectedOccurrences.length === 0 && selectedTasks.length === 0 ? (
-              <Text style={styles.emptyCopy}>No events or dated tasks for this day.</Text>
+              <Text style={styles.emptyCopy}>No events or dated tasks scheduled.</Text>
             ) : null}
 
             {selectedOccurrences.map((occ) => (
               <Pressable
                 key={occ.occurrenceKey}
-                style={styles.eventCard}
+                style={styles.eventRow}
                 onPress={() => {
                   setEditingEvent(occ.event);
                   setEventModalVisible(true);
@@ -320,7 +345,7 @@ export default function CalendarScreen() {
             {selectedTasks.map((t) => (
               <Pressable
                 key={t.id}
-                style={styles.taskCard}
+                style={styles.taskRow}
                 onPress={() => {
                   setEditingTask(t);
                   setTaskModalVisible(true);
@@ -351,118 +376,131 @@ export default function CalendarScreen() {
         task={editingTask}
         onClose={() => setTaskModalVisible(false)}
       />
-    </View>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0B0D12',
+  headerCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.ctaBg,
+    borderRadius: radius.pill,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
   },
-  topBar: {
-    backgroundColor: '#0F131C',
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    gap: 10,
+  headerCtaPressed: {
+    opacity: 0.85,
+  },
+  headerCtaText: {
+    color: colors.ctaText,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  controlsBar: {
+    backgroundColor: colors.bg,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
+    gap: space.sm,
   },
   segmented: {
     flexDirection: 'row',
-    backgroundColor: '#0B0D12',
-    borderRadius: 10,
+    backgroundColor: colors.bgSubtle,
+    borderRadius: radius.md,
     borderWidth: 1,
-    borderColor: '#1F2636',
+    borderColor: colors.border,
     padding: 3,
   },
   segBtn: {
     flex: 1,
     paddingVertical: 7,
     alignItems: 'center',
-    borderRadius: 7,
+    borderRadius: 9,
   },
   segBtnActive: {
-    backgroundColor: '#1E3A8A',
+    backgroundColor: colors.surfaceElevated,
   },
   segText: {
-    color: '#9CA3AF',
-    fontSize: 12,
+    color: colors.textMuted,
+    fontSize: 11,
     fontWeight: '700',
+    letterSpacing: 0.6,
   },
   segTextActive: {
-    color: '#DBEAFE',
+    color: colors.text,
   },
   layerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: space.sm,
   },
   layerChip: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
   layerChipEvent: {
-    borderColor: '#60A5FA',
-    backgroundColor: '#172554',
+    borderColor: colors.accentBorder,
+    backgroundColor: colors.accentSoft,
   },
   layerChipTask: {
-    borderColor: '#34D399',
-    backgroundColor: '#064E3B',
+    borderColor: 'rgba(52, 211, 153, 0.35)',
+    backgroundColor: colors.successSoft,
+  },
+  dotLegend: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
   },
   layerText: {
-    color: '#E5E7EB',
+    color: colors.text,
     fontSize: 12,
     fontWeight: '600',
   },
-  addEventBtn: {
-    marginLeft: 'auto',
-    backgroundColor: '#60A5FA',
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-  },
-  addEventText: {
-    color: '#0B0D12',
-    fontSize: 13,
-    fontWeight: '700',
-  },
   scrollContent: {
-    paddingBottom: 90,
+    paddingBottom: 96,
   },
   calendar: {
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
   },
   weekStrip: {
     flexDirection: 'row',
-    padding: 12,
+    padding: space.md,
     gap: 6,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
   },
   weekDay: {
     flex: 1,
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: radius.md,
     paddingVertical: 10,
     alignItems: 'center',
     gap: 6,
   },
   weekDayActive: {
-    borderColor: '#60A5FA',
-    backgroundColor: '#1E3A8A',
+    borderColor: colors.accent,
+    backgroundColor: colors.accent,
   },
   weekDayLabel: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 12,
     fontWeight: '600',
+  },
+  weekDayLabelActive: {
+    color: colors.ctaText,
   },
   dotRow: {
     flexDirection: 'row',
@@ -475,70 +513,72 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   agendaBox: {
-    padding: 16,
-    gap: 10,
+    padding: space.lg,
+    gap: space.sm,
   },
   agendaHeading: {
-    color: '#9CA3AF',
-    fontSize: 12,
+    color: colors.textMuted,
+    fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.8,
     marginBottom: 4,
   },
   emptyCopy: {
-    color: '#6B7280',
+    color: colors.textMuted,
     fontSize: 13,
   },
-  eventCard: {
-    backgroundColor: '#172554',
-    borderColor: '#2563EB',
+  eventRow: {
+    backgroundColor: colors.surface,
+    borderColor: colors.accentBorder,
     borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
+    borderRadius: radius.md,
+    padding: 13,
     gap: 3,
   },
   eventBadge: {
-    color: '#93C5FD',
+    color: colors.accent,
     fontSize: 11,
     fontWeight: '700',
+    letterSpacing: 0.4,
   },
-  taskCard: {
-    backgroundColor: '#064E3B',
-    borderColor: '#10B981',
+  taskRow: {
+    backgroundColor: colors.surface,
+    borderColor: 'rgba(52, 211, 153, 0.3)',
     borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
+    borderRadius: radius.md,
+    padding: 13,
     gap: 3,
   },
   taskBadge: {
-    color: '#6EE7B7',
+    color: colors.success,
     fontSize: 11,
     fontWeight: '700',
+    letterSpacing: 0.4,
   },
   itemTitle: {
-    color: '#F9FAFB',
+    color: colors.text,
     fontSize: 14,
     fontWeight: '600',
   },
   itemMeta: {
-    color: '#CBD5E1',
+    color: colors.textSecondary,
     fontSize: 12,
   },
   dayBox: {
-    padding: 14,
+    padding: space.lg,
     gap: 8,
   },
   hourRow: {
     flexDirection: 'row',
-    borderTopWidth: 1,
-    borderTopColor: '#1F2636',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
     paddingTop: 6,
     minHeight: 44,
     gap: 10,
   },
   hourLabel: {
-    color: '#6B7280',
+    color: colors.textMuted,
     fontSize: 11,
     width: 44,
   },

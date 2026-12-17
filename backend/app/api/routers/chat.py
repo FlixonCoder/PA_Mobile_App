@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from app.agents.personas import PERSONA_LABELS, PERSONA_PROMPTS, PersonaName
 from app.agents.prompts import (
     CORE_SYSTEM_PROMPT,
+    build_calendar_reference,
     sanitize_assistant_output,
 )
 from app.auth.jwt import AuthenticatedUser, get_current_user
@@ -30,6 +31,7 @@ from app.db.repos.chat import (
     update_assistant_message,
 )
 from app.db.repos.memory import get_pinned_facts
+from app.db.repos.scheduler import get_user_profile
 from app.db.repos.usage import get_user_daily_tokens
 from app.errors import APIError
 from app.llm.budget import pack_context
@@ -265,10 +267,21 @@ async def send_chat_message(
                 else:
                     trusted_snippets.append(snip)
 
+            user_tz = "Asia/Kolkata"
+            try:
+                profile = await get_user_profile(user.user_id, services.db)
+                if profile and profile.get("timezone"):
+                    user_tz = str(profile["timezone"])
+            except Exception:
+                user_tz = "Asia/Kolkata"
+
+            now_utc = datetime.now(UTC)
+            calendar_ref = build_calendar_reference(user_tz, now_utc=now_utc)
             wrapped_user_msg, tainted = build_user_context_block(
-                now_iso=datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
-                timezone="Asia/Kolkata",
+                now_iso=now_utc.strftime("%Y-%m-%d %H:%M UTC"),
+                timezone=user_tz,
                 retrieved_snippets=trusted_snippets,
+                live_data=calendar_ref,
                 untrusted_items=untrusted_items,
                 user_message=plan.cleaned_content,
             )

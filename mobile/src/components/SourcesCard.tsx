@@ -1,5 +1,6 @@
 import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { colors, radius, space } from '@/theme/tokens';
 import type { BriefingCardData, NewsCardData, SourcesCardData } from '@/types/db';
 
 interface SourcesCardProps {
@@ -89,40 +90,40 @@ export function SourcesCard({ card }: SourcesCardProps) {
 
 const styles = StyleSheet.create({
   card: {
-    marginTop: 8,
-    backgroundColor: '#0F131C',
-    borderColor: '#252E42',
+    marginTop: space.xs,
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 10,
-    padding: 10,
+    borderRadius: radius.md,
+    padding: space.md,
     gap: 6,
   },
   title: {
-    color: '#93C5FD',
+    color: colors.accent,
     fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.6,
   },
   row: {
-    backgroundColor: '#131826',
-    borderRadius: 8,
-    padding: 8,
+    backgroundColor: colors.bgSubtle,
+    borderRadius: radius.sm,
+    padding: 9,
     gap: 2,
   },
   itemTitle: {
-    color: '#E5E7EB',
-    fontSize: 12,
+    color: colors.text,
+    fontSize: 13,
     fontWeight: '600',
   },
   domainText: {
-    color: '#60A5FA',
+    color: colors.accent,
     fontSize: 11,
   },
   snippet: {
-    color: '#9CA3AF',
-    fontSize: 11,
-    lineHeight: 15,
+    color: colors.textSecondary,
+    fontSize: 12,
+    lineHeight: 16,
   },
   statsRow: {
     flexDirection: 'row',
@@ -130,8 +131,8 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   statChip: {
-    backgroundColor: '#131826',
-    color: '#D1D5DB',
+    backgroundColor: colors.surfaceElevated,
+    color: colors.textSecondary,
     fontSize: 11,
     fontWeight: '600',
     paddingHorizontal: 8,

@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useState } from 'react';
 import {
   Pressable,
@@ -18,6 +19,9 @@ import {
   useTasks,
   useUpdateTask,
 } from '@/api/queries/tasks';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { ScreenShell } from '@/components/ui/ScreenShell';
 import { TaskDetailModal } from '@/features/tasks/TaskDetailModal';
 import {
   formatDateTime,
@@ -26,6 +30,7 @@ import {
   TaskGroupKey,
 } from '@/lib/dates';
 import { useUIStore } from '@/store/ui';
+import { colors, radius, space } from '@/theme/tokens';
 import type { Priority, Task } from '@/types/db';
 
 type KindFilter = 'all' | 'task' | 'commitment' | 'waiting';
@@ -40,10 +45,10 @@ const GROUP_ORDER: { key: TaskGroupKey; label: string }[] = [
 ];
 
 const PRIORITY_COLORS: Record<Priority, string> = {
-  1: '#F87171',
-  2: '#FBBF24',
-  3: '#60A5FA',
-  4: '#6B7280',
+  1: colors.danger,
+  2: colors.accent,
+  3: colors.info,
+  4: colors.textMuted,
 };
 
 export default function TasksScreen() {
@@ -74,6 +79,11 @@ export default function TasksScreen() {
     if (!quickInput.trim()) return null;
     return parseQuickAdd(quickInput, new Date(), projects, timezone);
   }, [quickInput, projects, timezone]);
+
+  const openCount = useMemo(
+    () => tasks.filter((t) => t.status !== 'done' && t.status !== 'dropped').length,
+    [tasks],
+  );
 
   const filteredTasks = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -145,7 +155,7 @@ export default function TasksScreen() {
 
     showToast({
       message: result.spawnedNext
-        ? `Completed "${task.title}" · Next occurrence scheduled`
+        ? `Completed "${task.title}" · Next scheduled`
         : `Completed "${task.title}"`,
       undoLabel: 'Undo',
       onUndo: () => {
@@ -165,34 +175,40 @@ export default function TasksScreen() {
   }
 
   return (
-    <View style={styles.container}>
-      {/* Quick-add bar */}
-      <View style={styles.quickBox}>
-        <View style={styles.quickRow}>
-          <TextInput
-            style={styles.quickInput}
-            value={quickInput}
-            onChangeText={setQuickInput}
-            placeholder='Quick add: "send report to Ravi fri 5pm p1"'
-            placeholderTextColor="#6B7280"
-            onSubmitEditing={handleQuickAdd}
-          />
+    <ScreenShell edges={['top', 'left', 'right']}>
+      <ScreenHeader
+        title="Tasks"
+        subtitle={`${openCount} open`}
+        rightSlot={
           <Pressable
-            style={[styles.quickBtn, !quickInput.trim() && styles.quickBtnDisabled]}
-            onPress={handleQuickAdd}
-            disabled={!quickInput.trim()}
-          >
-            <Text style={styles.quickBtnText}>Add</Text>
-          </Pressable>
-          <Pressable
-            style={styles.detailBtn}
+            style={({ pressed }) => [styles.headerCta, pressed && styles.headerCtaPressed]}
             onPress={() => {
               setEditingTask(null);
               setModalVisible(true);
             }}
           >
-            <Text style={styles.detailBtnText}>+</Text>
+            <Ionicons name="add" size={18} color={colors.ctaText} />
+            <Text style={styles.headerCtaText}>New</Text>
           </Pressable>
+        }
+      />
+
+      {/* Quick-add & search bar */}
+      <View style={styles.controlsBox}>
+        <View style={styles.quickRow}>
+          <TextInput
+            style={styles.quickInput}
+            value={quickInput}
+            onChangeText={setQuickInput}
+            placeholder='Quick add: "send deck to Ravi fri 5pm p1"'
+            placeholderTextColor={colors.textMuted}
+            onSubmitEditing={handleQuickAdd}
+          />
+          {quickInput.trim() ? (
+            <Pressable style={styles.quickAddBtn} onPress={handleQuickAdd}>
+              <Ionicons name="arrow-up" size={16} color={colors.ctaText} />
+            </Pressable>
+          ) : null}
         </View>
 
         {parsedPreview ? (
@@ -218,24 +234,20 @@ export default function TasksScreen() {
                 #{projectById.get(parsedPreview.project_id)?.title ?? 'project'}
               </Text>
             ) : null}
-            {parsedPreview.tags.map((tag) => (
-              <Text key={tag} style={styles.previewChip}>
-                #{tag}
-              </Text>
-            ))}
           </View>
         ) : null}
-      </View>
 
-      {/* Search + filters */}
-      <View style={styles.filtersBox}>
-        <TextInput
-          style={styles.searchInput}
-          value={searchText}
-          onChangeText={setSearchText}
-          placeholder="Search tasks, commitments, counterparties..."
-          placeholderTextColor="#6B7280"
-        />
+        <View style={styles.searchWrap}>
+          <Ionicons name="search-outline" size={15} color={colors.textMuted} />
+          <TextInput
+            style={styles.searchInput}
+            value={searchText}
+            onChangeText={setSearchText}
+            placeholder="Filter tasks or counterparties..."
+            placeholderTextColor={colors.textMuted}
+          />
+        </View>
+
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
           {(
             [
@@ -282,7 +294,6 @@ export default function TasksScreen() {
                     projectFilter === proj.id && styles.chipTextActive,
                   ]}
                 >
-                  {proj.icon ? `${proj.icon} ` : ''}
                   {proj.title}
                 </Text>
               </Pressable>
@@ -290,21 +301,29 @@ export default function TasksScreen() {
         </ScrollView>
       </View>
 
-      {/* Grouped list */}
       <SectionList
         sections={sections}
         keyExtractor={(item) => item.id}
+        keyboardShouldPersistTaps="handled"
         refreshControl={
-          <RefreshControl refreshing={isLoading} onRefresh={() => void refetch()} />
+          <RefreshControl
+            refreshing={isLoading}
+            onRefresh={() => void refetch()}
+            tintColor={colors.accent}
+          />
         }
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
-          <View style={styles.emptyBox}>
-            <Text style={styles.emptyTitle}>Nothing here yet</Text>
-            <Text style={styles.emptyCopy}>
-              Use the quick-add bar above or tap + to add a task or commitment.
-            </Text>
-          </View>
+          <EmptyState
+            icon="checkmark-done-outline"
+            title="All clear"
+            description="Add a quick task above, tap New, or ask the assistant to plan your day."
+            actionLabel="New Task"
+            onAction={() => {
+              setEditingTask(null);
+              setModalVisible(true);
+            }}
+          />
         }
         renderSectionHeader={({ section }) => (
           <Pressable
@@ -340,8 +359,9 @@ export default function TasksScreen() {
                   isDone && styles.checkboxDone,
                 ]}
                 onPress={() => void handleToggleComplete(item)}
+                hitSlop={8}
               >
-                <Text style={styles.checkMark}>{isDone ? '✓' : ''}</Text>
+                {isDone ? <Ionicons name="checkmark" size={14} color={colors.ctaText} /> : null}
               </Pressable>
 
               <Pressable
@@ -367,17 +387,19 @@ export default function TasksScreen() {
                   ) : null}
                   {item.kind === 'commitment' ? (
                     <Text style={styles.commitBadge}>
-                      {item.direction === 'owed_to_me' ? '← Waiting' : '→ Owed'}{' '}
+                      {item.direction === 'owed_to_me' ? 'Waiting:' : 'Owed:'}{' '}
                       {item.counterparty ?? ''}
                     </Text>
                   ) : null}
                   {proj ? (
-                    <Text style={styles.projectBadge}>
-                      {proj.icon ? `${proj.icon} ` : ''}
-                      {proj.title}
-                    </Text>
+                    <View style={styles.projectPill}>
+                      <Ionicons name="folder-outline" size={11} color={colors.textSecondary} />
+                      <Text style={styles.projectBadgeText}>{proj.title}</Text>
+                    </View>
                   ) : null}
-                  {item.recurrence ? <Text style={styles.metaText}>↻</Text> : null}
+                  {item.recurrence ? (
+                    <Ionicons name="repeat-outline" size={13} color={colors.textMuted} />
+                  ) : null}
                 </View>
               </Pressable>
             </View>
@@ -390,68 +412,62 @@ export default function TasksScreen() {
         task={editingTask}
         onClose={() => setModalVisible(false)}
       />
-    </View>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0B0D12',
+  headerCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.ctaBg,
+    borderRadius: radius.pill,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
   },
-  quickBox: {
-    paddingHorizontal: 14,
-    paddingTop: 12,
-    paddingBottom: 10,
-    backgroundColor: '#0F131C',
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
-    gap: 8,
+  headerCtaPressed: {
+    opacity: 0.85,
+  },
+  headerCtaText: {
+    color: colors.ctaText,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  controlsBox: {
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    paddingBottom: space.md,
+    backgroundColor: colors.bg,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+    gap: space.sm,
   },
   quickRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: space.sm,
     alignItems: 'center',
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingLeft: 12,
+    paddingRight: 6,
+    paddingVertical: 4,
   },
   quickInput: {
     flex: 1,
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
-    borderWidth: 1,
-    borderRadius: 10,
-    color: '#F9FAFB',
+    color: colors.text,
     fontSize: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 8,
   },
-  quickBtn: {
-    backgroundColor: '#60A5FA',
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  quickBtnDisabled: {
-    opacity: 0.45,
-  },
-  quickBtnText: {
-    color: '#0B0D12',
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  detailBtn: {
-    backgroundColor: '#1E293B',
-    borderColor: '#334155',
-    borderWidth: 1,
-    borderRadius: 10,
-    width: 40,
-    height: 40,
+  quickAddBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: radius.pill,
+    backgroundColor: colors.ctaBg,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  detailBtnText: {
-    color: '#93C5FD',
-    fontSize: 20,
-    fontWeight: '700',
   },
   previewRow: {
     flexDirection: 'row',
@@ -459,78 +475,77 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   previewChip: {
-    backgroundColor: '#172033',
-    color: '#93C5FD',
+    backgroundColor: colors.accentSoft,
+    color: colors.accent,
     fontSize: 11,
     fontWeight: '600',
     paddingHorizontal: 8,
     paddingVertical: 3,
     borderRadius: 6,
   },
-  filtersBox: {
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    gap: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
+  searchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: radius.sm,
+    paddingHorizontal: 10,
   },
   searchInput: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
-    borderWidth: 1,
-    borderRadius: 10,
-    color: '#F3F4F6',
+    flex: 1,
+    color: colors.text,
     fontSize: 13,
-    paddingHorizontal: 12,
     paddingVertical: 8,
   },
   filterRow: {
     flexGrow: 0,
   },
   chip: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 6,
     marginRight: 6,
   },
   chipActive: {
-    backgroundColor: '#1E3A8A',
-    borderColor: '#60A5FA',
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accentBorder,
   },
   chipText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },
   chipTextActive: {
-    color: '#DBEAFE',
+    color: colors.accent,
   },
   listContent: {
-    paddingHorizontal: 14,
+    paddingHorizontal: space.lg,
     paddingBottom: 96,
   },
   sectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingTop: 16,
+    paddingTop: 18,
     paddingBottom: 8,
   },
   sectionTitle: {
-    color: '#9CA3AF',
-    fontSize: 12,
+    color: colors.textMuted,
+    fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.8,
   },
   overdueHeader: {
-    color: '#F87171',
+    color: colors.danger,
   },
   toggleText: {
-    color: '#60A5FA',
+    color: colors.accent,
     fontSize: 12,
     fontWeight: '600',
   },
@@ -538,42 +553,37 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 12,
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.md,
+    padding: 13,
     marginBottom: 8,
   },
   checkbox: {
     width: 22,
     height: 22,
-    borderRadius: 6,
+    borderRadius: radius.pill,
     borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
-    marginTop: 2,
+    marginTop: 1,
   },
   checkboxDone: {
-    backgroundColor: '#34D399',
-    borderColor: '#34D399',
-  },
-  checkMark: {
-    color: '#0B0D12',
-    fontSize: 13,
-    fontWeight: '800',
+    backgroundColor: colors.success,
+    borderColor: colors.success,
   },
   rowBody: {
     flex: 1,
-    gap: 4,
+    gap: 5,
   },
   rowTitle: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 15,
     fontWeight: '600',
   },
   rowTitleDone: {
-    color: '#6B7280',
+    color: colors.textMuted,
     textDecorationLine: 'line-through',
   },
   metaRow: {
@@ -587,41 +597,30 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   metaText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
   },
   commitBadge: {
-    backgroundColor: '#2E1E0F',
-    color: '#FBBF24',
+    backgroundColor: colors.accentSoft,
+    color: colors.accent,
     fontSize: 11,
     fontWeight: '600',
     paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 6,
   },
-  projectBadge: {
-    backgroundColor: '#172033',
-    color: '#93C5FD',
-    fontSize: 11,
-    fontWeight: '600',
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-  },
-  emptyBox: {
+  projectPill: {
+    flexDirection: 'row',
     alignItems: 'center',
-    paddingVertical: 48,
-    paddingHorizontal: 20,
+    gap: 4,
+    backgroundColor: colors.surfaceElevated,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
   },
-  emptyTitle: {
-    color: '#F3F4F6',
-    fontSize: 16,
-    fontWeight: '700',
-    marginBottom: 6,
-  },
-  emptyCopy: {
-    color: '#9CA3AF',
-    fontSize: 13,
-    textAlign: 'center',
+  projectBadgeText: {
+    color: colors.textSecondary,
+    fontSize: 11,
+    fontWeight: '600',
   },
 });

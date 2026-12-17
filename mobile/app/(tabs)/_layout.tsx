@@ -1,30 +1,45 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
+import { StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { colors } from '@/theme/tokens';
 
 export default function TabsLayout() {
+  const insets = useSafeAreaInsets();
+  const bottomPad = Math.max(insets.bottom, 8);
+
   return (
     <Tabs
       screenOptions={{
-        headerStyle: { backgroundColor: '#0B0D12' },
-        headerTintColor: '#F3F4F6',
-        tabBarStyle: {
-          backgroundColor: '#0F131C',
-          borderTopColor: '#1F2636',
+        headerShown: false,
+        tabBarHideOnKeyboard: true,
+        tabBarActiveTintColor: colors.text,
+        tabBarInactiveTintColor: colors.textMuted,
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: '600',
+          marginTop: -2,
         },
-        tabBarActiveTintColor: '#60A5FA',
-        tabBarInactiveTintColor: '#6B7280',
+        tabBarStyle: {
+          backgroundColor: colors.bgSubtle,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: colors.border,
+          height: 54 + bottomPad,
+          paddingTop: 6,
+          paddingBottom: bottomPad,
+        },
       }}
     >
       <Tabs.Screen
         name="chat"
         options={{
-          title: 'Chat',
-          headerShown: false,
-          tabBarIcon: ({ color, size }) => (
+          title: 'Assistant',
+          tabBarIcon: ({ color, focused, size }) => (
             <Ionicons
-              name="chatbubble-ellipses-outline"
-              size={size}
-              color={typeof color === 'string' ? color : '#60A5FA'}
+              name={focused ? 'sparkles' : 'sparkles-outline'}
+              size={size - 1}
+              color={typeof color === 'string' ? color : colors.text}
             />
           ),
         }}
@@ -33,11 +48,11 @@ export default function TabsLayout() {
         name="tasks"
         options={{
           title: 'Tasks',
-          tabBarIcon: ({ color, size }) => (
+          tabBarIcon: ({ color, focused, size }) => (
             <Ionicons
-              name="checkbox-outline"
-              size={size}
-              color={typeof color === 'string' ? color : '#60A5FA'}
+              name={focused ? 'checkmark-circle' : 'checkmark-circle-outline'}
+              size={size - 1}
+              color={typeof color === 'string' ? color : colors.text}
             />
           ),
         }}
@@ -46,11 +61,11 @@ export default function TabsLayout() {
         name="calendar"
         options={{
           title: 'Calendar',
-          tabBarIcon: ({ color, size }) => (
+          tabBarIcon: ({ color, focused, size }) => (
             <Ionicons
-              name="calendar-outline"
-              size={size}
-              color={typeof color === 'string' ? color : '#60A5FA'}
+              name={focused ? 'calendar' : 'calendar-outline'}
+              size={size - 1}
+              color={typeof color === 'string' ? color : colors.text}
             />
           ),
         }}
@@ -59,11 +74,11 @@ export default function TabsLayout() {
         name="projects"
         options={{
           title: 'Projects',
-          tabBarIcon: ({ color, size }) => (
+          tabBarIcon: ({ color, focused, size }) => (
             <Ionicons
-              name="folder-open-outline"
-              size={size}
-              color={typeof color === 'string' ? color : '#60A5FA'}
+              name={focused ? 'folder' : 'folder-outline'}
+              size={size - 1}
+              color={typeof color === 'string' ? color : colors.text}
             />
           ),
         }}
@@ -71,12 +86,12 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="more"
         options={{
-          title: 'More',
-          tabBarIcon: ({ color, size }) => (
+          title: 'Workspace',
+          tabBarIcon: ({ color, focused, size }) => (
             <Ionicons
-              name="ellipsis-horizontal-circle-outline"
-              size={size}
-              color={typeof color === 'string' ? color : '#60A5FA'}
+              name={focused ? 'grid' : 'grid-outline'}
+              size={size - 2}
+              color={typeof color === 'string' ? color : colors.text}
             />
           ),
         }}

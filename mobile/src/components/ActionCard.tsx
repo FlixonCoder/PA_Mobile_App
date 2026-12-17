@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
@@ -9,6 +10,7 @@ import { PROJECTS_QUERY_KEY } from '@/api/queries/projects';
 import { TASKS_QUERY_KEY } from '@/api/queries/tasks';
 import { supabase } from '@/api/supabase';
 import { useUIStore } from '@/store/ui';
+import { colors, radius, space } from '@/theme/tokens';
 import type { ActionCardData } from '@/types/db';
 
 interface ActionCardProps {
@@ -56,6 +58,8 @@ export function ActionCard({ card }: ActionCardProps) {
     void queryClient.invalidateQueries({ queryKey: EVENTS_QUERY_KEY });
     void queryClient.invalidateQueries({ queryKey: PROJECTS_QUERY_KEY });
     void queryClient.invalidateQueries({ queryKey: CHAT_MESSAGES_KEY });
+    void queryClient.invalidateQueries({ queryKey: ['memory_facts'] });
+    void queryClient.invalidateQueries({ queryKey: ['profile'] });
   }
 
   async function getToken(): Promise<string | null> {
@@ -161,7 +165,10 @@ export function ActionCard({ card }: ActionCardProps) {
       ) : null}
 
       {card.conflict_warning ? (
-        <Text style={styles.warnText}>⚠ {card.conflict_warning}</Text>
+        <View style={styles.warnRow}>
+          <Ionicons name="warning-outline" size={13} color={colors.warning} />
+          <Text style={styles.warnText}>{card.conflict_warning}</Text>
+        </View>
       ) : null}
 
       {editingTitle ? (
@@ -170,7 +177,7 @@ export function ActionCard({ card }: ActionCardProps) {
           value={titleDraft}
           onChangeText={setTitleDraft}
           placeholder="Edit title or note..."
-          placeholderTextColor="#6B7280"
+          placeholderTextColor={colors.textMuted}
         />
       ) : null}
 
@@ -219,12 +226,12 @@ export function ActionCard({ card }: ActionCardProps) {
 
 const styles = StyleSheet.create({
   card: {
-    marginTop: 8,
-    backgroundColor: '#0F131C',
-    borderColor: '#2B3B5E',
+    marginTop: space.xs,
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 10,
-    padding: 10,
+    borderRadius: radius.md,
+    padding: space.md,
     gap: 6,
   },
   headerRow: {
@@ -233,87 +240,93 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   toolBadge: {
-    color: '#93C5FD',
+    color: colors.accent,
     fontSize: 11,
     fontWeight: '700',
+    letterSpacing: 0.4,
   },
   statusBadge: {
-    color: '#FBBF24',
+    color: colors.warning,
     fontSize: 10,
     fontWeight: '700',
   },
   badgeApplied: {
-    color: '#34D399',
+    color: colors.success,
   },
   badgeRejected: {
-    color: '#FCA5A5',
+    color: colors.danger,
   },
   badgeUndone: {
-    color: '#9CA3AF',
+    color: colors.textMuted,
   },
   summary: {
-    color: '#F3F4F6',
-    fontSize: 13,
+    color: colors.text,
+    fontSize: 14,
     fontWeight: '600',
   },
   notesPreview: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
-    lineHeight: 16,
+    lineHeight: 17,
+  },
+  warnRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
   },
   warnText: {
-    color: '#FCD34D',
+    color: colors.warning,
     fontSize: 11,
   },
   editInput: {
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 8,
-    color: '#F9FAFB',
+    borderRadius: radius.sm,
+    color: colors.text,
     fontSize: 13,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 7,
   },
   actionsRow: {
     flexDirection: 'row',
-    gap: 8,
-    marginTop: 2,
+    gap: space.sm,
+    marginTop: 4,
   },
   confirmBtn: {
-    backgroundColor: '#60A5FA',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    backgroundColor: colors.ctaBg,
+    borderRadius: radius.pill,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
   },
   confirmText: {
-    color: '#0B0D12',
+    color: colors.ctaText,
     fontSize: 12,
     fontWeight: '700',
   },
   editBtn: {
-    backgroundColor: '#1E293B',
-    borderColor: '#334155',
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
   },
   editText: {
-    color: '#93C5FD',
+    color: colors.text,
     fontSize: 12,
     fontWeight: '600',
   },
   rejectBtn: {
-    backgroundColor: '#2D1619',
-    borderColor: '#7F1D1D',
+    backgroundColor: colors.dangerSoft,
+    borderColor: colors.dangerBorder,
     borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
   },
   rejectText: {
-    color: '#FCA5A5',
+    color: colors.danger,
     fontSize: 12,
     fontWeight: '600',
   },

@@ -29,7 +29,14 @@ from app.db.repos.actions import (
     update_pending_action,
 )
 from app.db.repos.gmail import list_email_digests
-from app.db.repos.news import list_news_items, list_news_sources
+from app.db.repos.memory import list_active_facts, update_fact
+from app.db.repos.news import (
+    create_news_source,
+    delete_news_source,
+    list_news_items,
+    list_news_sources,
+    update_news_source,
+)
 from app.db.repos.planner import (
     append_project_block,
     create_event,
@@ -38,6 +45,7 @@ from app.db.repos.planner import (
     delete_project_block,
     get_event,
     get_project,
+    get_project_block,
     get_project_blocks,
     get_task,
     list_events,
@@ -45,8 +53,10 @@ from app.db.repos.planner import (
     list_tasks,
     update_event,
     update_project,
+    update_project_block,
     update_task,
 )
+from app.db.repos.scheduler import get_user_profile, update_user_profile
 from app.errors import APIError
 from app.llm.client import GroqClient
 from app.llm.registry import TierName
@@ -62,8 +72,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-MAX_TOOL_ROUNDS = 3
-MAX_LLM_CALLS = 6
+MAX_TOOL_ROUNDS = 5
+MAX_LLM_CALLS = 8
 
 
 def _next_block_position(existing_blocks: list[dict[str, Any]]) -> str:
@@ -92,6 +102,8 @@ def _summarize_write(tool: str, args: dict[str, Any]) -> str:
         return f"Complete task {str(args.get('task_id'))[:8]}"
     if tool == "delete_task":
         return f"Delete task {str(args.get('task_id'))[:8]}"
+    if tool == "restore_task":
+        return f"Restore task {str(args.get('task_id'))[:8]}"
     if tool == "create_event":
         return f"Create event: {args.get('title')}"
     if tool == "update_event":
@@ -103,12 +115,28 @@ def _summarize_write(tool: str, args: dict[str, Any]) -> str:
         return f"Create project: {args.get('title')}"
     if tool == "update_project":
         return f"Update project {str(args.get('project_id'))[:8]}"
+    if tool == "delete_project":
+        return f"Archive project {str(args.get('project_id'))[:8]}"
     if tool == "append_to_project":
         return f"Append note to project {str(args.get('project_id'))[:8]}"
+    if tool == "update_project_block":
+        return f"Edit project block {str(args.get('block_id'))[:8]}"
+    if tool == "delete_project_block":
+        return f"Delete project block {str(args.get('block_id'))[:8]}"
     if tool == "remember":
         return f"Remember: {str(args.get('statement'))[:60]}"
+    if tool == "update_memory_fact":
+        return f"Update memory fact {str(args.get('fact_id'))[:8]}"
     if tool == "forget":
         return f"Forget facts matching: {str(args.get('query'))[:40]}"
+    if tool == "add_news_source":
+        return f"Add news source: {args.get('name')}"
+    if tool == "toggle_news_source":
+        return f"Toggle news source {str(args.get('source_id'))[:8]}"
+    if tool == "delete_news_source":
+        return f"Delete news source {str(args.get('source_id'))[:8]}"
+    if tool == "update_profile_settings":
+        return "Update profile settings"
     return tool
 
 
@@ -138,13 +166,35 @@ class ToolExecutor:
         *,
         groq: GroqClient | None = None,
     ) -> Any:
+        if name == "get_dashboard_overview":
+            include_archived = bool(args.get("include_archived", False))
+            profile = await get_user_profile(user_id, self._db)
+            projects = await list_projects(
+                user_id, self._db, include_archived=include_archived, limit=50
+            )
+            tasks = await list_tasks(user_id, self._db, limit=25)
+            events = await list_events(
+                user_id,
+                self._db,
+                start_after=(datetime.now(UTC) - timedelta(days=1)).isoformat(),
+                limit=25,
+            )
+            mail = await list_email_digests(user_id, self._db, limit=5)
+            return {
+                "profile": profile,
+                "projects": projects,
+                "tasks": tasks,
+                "events": events,
+                "recent_mail_count": len(mail),
+            }
         if name == "list_tasks":
             return await list_tasks(
                 user_id,
                 self._db,
                 status=args.get("status"),
                 project_id=args.get("project_id"),
-                limit=int(args.get("limit") or 10),
+                include_deleted=bool(args.get("include_deleted", False)),
+                limit=int(args.get("limit") or 25),
             )
         if name == "get_task":
             task = await get_task(user_id, self._db, str(args["task_id"]))
@@ -155,13 +205,14 @@ class ToolExecutor:
                 self._db,
                 start_after=args.get("start_after"),
                 start_before=args.get("start_before"),
-                limit=int(args.get("limit") or 10),
+                project_id=args.get("project_id"),
+                limit=int(args.get("limit") or 25),
             )
         if name == "get_event":
             event = await get_event(user_id, self._db, str(args["event_id"]))
             return event or {"error": "Event not found"}
         if name == "find_free_slots":
-            events = await list_events(user_id, self._db, limit=10)
+            events = await list_events(user_id, self._db, limit=50)
             return find_free_slots(
                 str(args["date"]),
                 timezone=str(args.get("timezone") or "Asia/Kolkata"),
@@ -173,14 +224,32 @@ class ToolExecutor:
                 user_id,
                 self._db,
                 status=args.get("status"),
-                limit=int(args.get("limit") or 10),
+                include_archived=bool(args.get("include_archived", False)),
+                limit=int(args.get("limit") or 50),
             )
         if name == "get_project":
-            proj = await get_project(user_id, self._db, str(args["project_id"]))
+            pid = str(args["project_id"])
+            proj = await get_project(user_id, self._db, pid)
             if not proj:
                 return {"error": "Project not found"}
-            blocks = await get_project_blocks(user_id, self._db, str(args["project_id"]), limit=20)
-            return {"project": proj, "blocks": blocks}
+            blocks = await get_project_blocks(user_id, self._db, pid, limit=50)
+            proj_tasks = await list_tasks(user_id, self._db, project_id=pid, limit=50)
+            proj_events = await list_events(user_id, self._db, project_id=pid, limit=50)
+            return {
+                "project": proj,
+                "blocks": blocks,
+                "tasks": proj_tasks,
+                "events": proj_events,
+            }
+        if name == "list_memory_facts":
+            return await list_active_facts(
+                user_id, self._db, limit=int(args.get("limit") or 50)
+            )
+        if name == "list_news_sources":
+            return await list_news_sources(user_id, self._db)
+        if name == "get_profile_settings":
+            prof = await get_user_profile(user_id, self._db)
+            return prof or {"timezone": "Asia/Kolkata", "settings": {}}
         if name == "search_memory":
             snippets, _ = await retrieve_memory(
                 user_id,
@@ -417,6 +486,31 @@ class ToolExecutor:
             )
             return {"status": "applied", "entity_type": "task", "entity_id": task_id}
 
+        if tool == "restore_task":
+            task_id = validated["task_id"]
+            before = await get_task(user_id, self._db, task_id)
+            if not before:
+                raise APIError(404, "INVALID_ACTION", "Task not found")
+            after = await update_task(
+                user_id,
+                self._db,
+                task_id,
+                {"deleted_at": None},
+            )
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="restore_task",
+                entity_type="task",
+                entity_id=task_id,
+                before=before,
+                after=after,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "task", "entity": after}
+
         if tool == "create_event":
             description = validated.get("description") or validated.get("notes")
             ev_payload: dict[str, Any] = {
@@ -522,7 +616,41 @@ class ToolExecutor:
             return {"status": "applied", "entity_type": "event", "entity_id": event_id}
 
         if tool == "create_project":
-            created = await create_project(user_id, self._db, validated)
+            clean_title = str(validated["title"]).strip()
+            existing_projects = await list_projects(user_id, self._db, limit=50)
+            dup = next(
+                (
+                    p
+                    for p in existing_projects
+                    if str(p.get("title") or "").strip().lower() == clean_title.lower()
+                ),
+                None,
+            )
+            if dup is not None:
+                return {"status": "already_exists", "entity_type": "project", "entity": dup}
+
+            initial_notes = validated.pop("initial_notes", None)
+            proj_payload: dict[str, Any] = {
+                "title": clean_title,
+                "status": validated["status"],
+                "priority": validated["priority"],
+                "tags": validated.get("tags") or [],
+            }
+            if validated.get("icon"):
+                proj_payload["icon"] = validated["icon"]
+            if validated.get("due_date"):
+                proj_payload["due_date"] = validated["due_date"]
+
+            created = await create_project(user_id, self._db, proj_payload)
+            if initial_notes and str(initial_notes).strip():
+                await append_project_block(
+                    user_id,
+                    self._db,
+                    project_id=str(created["id"]),
+                    position="V",
+                    block_type="text",
+                    content={"text": str(initial_notes).strip()},
+                )
             await insert_audit_log(
                 user_id,
                 self._db,
@@ -558,6 +686,26 @@ class ToolExecutor:
             )
             return {"status": "applied", "entity_type": "project", "entity": after}
 
+        if tool == "delete_project":
+            proj_id = validated["project_id"]
+            before = await get_project(user_id, self._db, proj_id)
+            if not before:
+                raise APIError(404, "INVALID_ACTION", "Project not found")
+            after = await update_project(user_id, self._db, proj_id, {"archived": True})
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="delete_project",
+                entity_type="project",
+                entity_id=proj_id,
+                before=before,
+                after=after,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "project", "entity_id": proj_id}
+
         if tool == "append_to_project":
             proj_id = validated["project_id"]
             proj = await get_project(user_id, self._db, proj_id)
@@ -587,6 +735,30 @@ class ToolExecutor:
             )
             return {"status": "applied", "entity_type": "project_block", "entity": created_block}
 
+        if tool == "update_project_block":
+            block_id = validated["block_id"]
+            before = await get_project_block(user_id, self._db, block_id)
+            if not before:
+                raise APIError(404, "INVALID_ACTION", "Project block not found")
+            content = dict(before.get("content") or {})
+            if validated.get("text") is not None:
+                content["text"] = validated["text"]
+            if validated.get("checked") is not None:
+                content["checked"] = validated["checked"]
+            patch_block: dict[str, Any] = {"content": content}
+            if validated.get("block_type") is not None:
+                patch_block["type"] = validated["block_type"]
+            after = await update_project_block(user_id, self._db, block_id, patch_block)
+            return {"status": "applied", "entity_type": "project_block", "entity": after}
+
+        if tool == "delete_project_block":
+            block_id = validated["block_id"]
+            before = await get_project_block(user_id, self._db, block_id)
+            if not before:
+                raise APIError(404, "INVALID_ACTION", "Project block not found")
+            await delete_project_block(user_id, self._db, block_id)
+            return {"status": "applied", "entity_type": "project_block", "entity_id": block_id}
+
         if tool == "remember":
             fact = await remember_fact_direct(
                 user_id,
@@ -614,6 +786,75 @@ class ToolExecutor:
             removed = await forget_matching_facts(user_id, validated["query"], db=self._db)
             return {"status": "applied", "entity_type": "memory_fact", "removed_count": removed}
 
+        if tool == "update_memory_fact":
+            fact_id = validated.pop("fact_id")
+            patch = {k: v for k, v in validated.items() if v is not None}
+            after = await update_fact(user_id, self._db, fact_id, patch)
+            if not after:
+                raise APIError(404, "INVALID_ACTION", "Memory fact not found")
+            return {"status": "applied", "entity_type": "memory_fact", "entity": after}
+
+        if tool == "add_news_source":
+            created_src = await create_news_source(
+                user_id,
+                self._db,
+                name=validated["name"],
+                url=validated["url"],
+                topics=validated.get("topics"),
+                link_selector=validated.get("link_selector"),
+            )
+            return {"status": "applied", "entity_type": "news_source", "entity": created_src}
+
+        if tool == "toggle_news_source":
+            src = await update_news_source(
+                user_id,
+                self._db,
+                validated["source_id"],
+                {
+                    "enabled": validated["enabled"],
+                    "failure_count": 0 if validated["enabled"] else None,
+                }
+                if validated["enabled"]
+                else {"enabled": False},
+            )
+            if not src:
+                raise APIError(404, "INVALID_ACTION", "News source not found")
+            return {"status": "applied", "entity_type": "news_source", "entity": src}
+
+        if tool == "delete_news_source":
+            await delete_news_source(user_id, self._db, validated["source_id"])
+            return {
+                "status": "applied",
+                "entity_type": "news_source",
+                "entity_id": validated["source_id"],
+            }
+
+        if tool == "update_profile_settings":
+            cur = await get_user_profile(user_id, self._db) or {}
+            cur_settings = dict(cur.get("settings") or {})
+            profile_patch: dict[str, Any] = {}
+            if validated.get("display_name") is not None:
+                profile_patch["display_name"] = validated["display_name"]
+            if validated.get("timezone") is not None:
+                profile_patch["timezone"] = validated["timezone"]
+            if validated.get("news_topics") is not None:
+                cur_settings["news_topics"] = validated["news_topics"]
+            if any(
+                validated.get(k) is not None
+                for k in ("quiet_hours_enabled", "quiet_hours_start", "quiet_hours_end")
+            ):
+                qh = dict(cur_settings.get("quiet_hours") or {})
+                if validated.get("quiet_hours_enabled") is not None:
+                    qh["enabled"] = validated["quiet_hours_enabled"]
+                if validated.get("quiet_hours_start") is not None:
+                    qh["start"] = validated["quiet_hours_start"]
+                if validated.get("quiet_hours_end") is not None:
+                    qh["end"] = validated["quiet_hours_end"]
+                cur_settings["quiet_hours"] = qh
+            profile_patch["settings"] = cur_settings
+            updated_prof = await update_user_profile(user_id, self._db, profile_patch)
+            return {"status": "applied", "entity_type": "profile", "entity": updated_prof}
+
         raise APIError(400, "INVALID_ACTION", f"Unsupported write tool {tool}")
 
     async def run_tool_loop(
@@ -638,6 +879,7 @@ class ToolExecutor:
         tok_out_total = 0
         cached_total = 0
         turn_tainted = tainted
+        seen_writes: dict[str, dict[str, Any]] = {}
 
         for _round in range(MAX_TOOL_ROUNDS):
             if llm_calls >= MAX_LLM_CALLS:
@@ -762,6 +1004,20 @@ class ToolExecutor:
                     )
                     continue
 
+                # Deduplicate identical write tool calls within the same turn
+                write_dedup_key = (
+                    f"{tool_name}:{json.dumps(validated_args, sort_keys=True, default=str)}"
+                )
+                if write_dedup_key in seen_writes:
+                    working.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": compact_tool_result(seen_writes[write_dedup_key]),
+                        }
+                    )
+                    continue
+
                 # Write tool: classify risk and gate (escalated if turn_tainted)
                 risk = classify_write_risk(tool_name, tainted=turn_tainted, source="chat")
                 summary = _summarize_write(tool_name, validated_args)
@@ -770,6 +1026,37 @@ class ToolExecutor:
                 )
 
                 if risk == "low":
+                    if tool_name == "create_project":
+                        clean_t = str(validated_args.get("title") or "").strip().lower()
+                        existing_projs = await list_projects(user_id, self._db, limit=50)
+                        existing_proj = next(
+                            (
+                                p
+                                for p in existing_projs
+                                if str(p.get("title") or "").strip().lower() == clean_t
+                            ),
+                            None,
+                        )
+                        if existing_proj is not None:
+                            eid = str(existing_proj.get("id") or "")
+                            tool_reply = {
+                                "applied": False,
+                                "already_exists": True,
+                                "entity_type": "project",
+                                "entity_id": eid,
+                                "project_id": eid,
+                                "note": "Already exists; reuse this project_id.",
+                            }
+                            seen_writes[write_dedup_key] = tool_reply
+                            working.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": call_id,
+                                    "content": compact_tool_result(tool_reply),
+                                }
+                            )
+                            continue
+
                     pending = await create_pending_action(
                         user_id,
                         self._db,
@@ -791,7 +1078,17 @@ class ToolExecutor:
                         pending_action_id=str(pending["id"]),
                     )
                     await update_pending_action(
-                        user_id, self._db, str(pending["id"]), status="applied", result=applied
+                        user_id,
+                        self._db,
+                        str(pending["id"]),
+                        status="applied",
+                        result=applied,
+                    )
+                    ent = applied.get("entity")
+                    ent_id = (
+                        str(ent["id"])
+                        if isinstance(ent, dict) and ent.get("id")
+                        else str(applied.get("entity_id") or "")
                     )
                     card = {
                         "type": "action",
@@ -805,11 +1102,22 @@ class ToolExecutor:
                         "conflict_warning": conflict_warn,
                     }
                     cards.append(card)
+                    tool_reply = {
+                        "applied": True,
+                        "summary": summary,
+                        "entity_type": applied.get("entity_type"),
+                        "entity_id": ent_id,
+                    }
+                    if applied.get("entity_type") == "project":
+                        tool_reply["project_id"] = ent_id
+                    if conflict_warn:
+                        tool_reply["conflict_warning"] = conflict_warn
+                    seen_writes[write_dedup_key] = tool_reply
                     working.append(
                         {
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": compact_tool_result({"applied": True, "summary": summary}),
+                            "content": compact_tool_result(tool_reply),
                         }
                     )
                 else:
@@ -837,17 +1145,17 @@ class ToolExecutor:
                         "conflict_warning": conflict_warn,
                     }
                     cards.append(card)
+                    proposal_reply: dict[str, Any] = {
+                        "proposed": True,
+                        "awaiting_user_confirmation": True,
+                        "summary": summary,
+                    }
+                    seen_writes[write_dedup_key] = proposal_reply
                     working.append(
                         {
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": compact_tool_result(
-                                {
-                                    "proposed": True,
-                                    "awaiting_user_confirmation": True,
-                                    "summary": summary,
-                                }
-                            ),
+                            "content": compact_tool_result(proposal_reply),
                         }
                     )
 
@@ -991,11 +1299,16 @@ class ToolExecutor:
                 await update_event(user_id, self._db, entity_id, restore_fields)
         elif entity_type == "project_block" and before is None:
             await delete_project_block(user_id, self._db, entity_id)
-        elif entity_type == "project" and isinstance(before, dict):
-            restore_fields = {
-                k: before[k] for k in ("title", "status", "priority") if k in before
-            }
-            await update_project(user_id, self._db, entity_id, restore_fields)
+        elif entity_type == "project":
+            if before is None:
+                await update_project(user_id, self._db, entity_id, {"archived": True})
+            elif isinstance(before, dict):
+                restore_fields = {
+                    k: before[k]
+                    for k in ("title", "status", "priority", "icon", "due_date", "tags", "archived")
+                    if k in before
+                }
+                await update_project(user_id, self._db, entity_id, restore_fields)
 
         await insert_audit_log(
             user_id,

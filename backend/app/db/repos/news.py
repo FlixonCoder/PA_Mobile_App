@@ -54,6 +54,43 @@ async def update_news_source(
     return rows[0] if rows else None
 
 
+async def create_news_source(
+    user_id: UUID,
+    db: SupabaseRestClient,
+    *,
+    name: str,
+    url: str,
+    topics: list[str] | None = None,
+    link_selector: str | None = None,
+) -> dict[str, Any]:
+    adapter: dict[str, Any] = {"strategy": "auto"}
+    if link_selector and link_selector.strip():
+        adapter["link_selector"] = link_selector.strip()
+    rows = await db.insert(
+        "news_sources",
+        {
+            "user_id": str(user_id),
+            "name": name.strip(),
+            "url": url.strip(),
+            "topics": [t.strip().lower() for t in (topics or []) if t.strip()],
+            "adapter": adapter,
+            "enabled": True,
+        },
+    )
+    return rows[0]
+
+
+async def delete_news_source(
+    user_id: UUID,
+    db: SupabaseRestClient,
+    source_id: str,
+) -> list[dict[str, Any]]:
+    return await db.delete(
+        "news_sources",
+        params={"user_id": f"eq.{user_id}", "id": f"eq.{source_id}"},
+    )
+
+
 async def list_news_items(
     user_id: UUID,
     db: SupabaseRestClient,

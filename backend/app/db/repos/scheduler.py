@@ -81,6 +81,19 @@ async def get_user_profile(
     return rows[0] if rows else None
 
 
+async def update_user_profile(
+    user_id: UUID,
+    db: SupabaseRestClient,
+    payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    rows = await db.update(
+        "profiles",
+        params={"user_id": f"eq.{user_id}"},
+        payload=payload,
+    )
+    return rows[0] if rows else None
+
+
 async def get_briefing_for_slot(
     user_id: UUID,
     db: SupabaseRestClient,

@@ -1,6 +1,7 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -8,7 +9,6 @@ import {
   Modal,
   Platform,
   Pressable,
-  SafeAreaView,
   StyleSheet,
   Text,
   TextInput,
@@ -35,35 +35,51 @@ import { supabase } from '@/api/supabase';
 import { ActionCard } from '@/components/ActionCard';
 import { SafeMarkdown } from '@/components/SafeMarkdown';
 import { SourcesCard } from '@/components/SourcesCard';
-import { generateKeyBetween } from '@/lib/fractionalIndex';
+import { ScreenShell } from '@/components/ui/ScreenShell';
 import {
   enqueueOutboxMessage,
   loadOutbox,
   OutboxMessage,
   removeOutboxMessage,
 } from '@/lib/chatOutbox';
+import { generateKeyBetween } from '@/lib/fractionalIndex';
 import { useUIStore } from '@/store/ui';
+import { colors, radius, space } from '@/theme/tokens';
 import type { ActionCardData, ChatCard, ChatMessage, PersonaName } from '@/types/db';
 
-const PERSONA_OPTIONS: { id: PersonaName; label: string; desc: string }[] = [
-  { id: 'assistant', label: 'Personal Assistant', desc: 'Concise, action-first' },
-  { id: 'mentor', label: 'Mentor', desc: 'Socratic, teaching-focused' },
-  { id: 'critic', label: 'Critic', desc: 'Issue -> Why it matters -> Fix' },
-  { id: 'motivator', label: 'Motivator', desc: 'Warm, goal-anchored action' },
+type IoniconName = ComponentProps<typeof Ionicons>['name'];
+
+const PERSONA_OPTIONS: {
+  id: PersonaName;
+  label: string;
+  desc: string;
+  icon: IoniconName;
+}[] = [
+  { id: 'assistant', label: 'Assistant', desc: 'Concise, execution-first', icon: 'flash-outline' },
+  { id: 'mentor', label: 'Mentor', desc: 'Structured thinking & coaching', icon: 'compass-outline' },
+  { id: 'critic', label: 'Critic', desc: 'Issue, impact, sharp fix', icon: 'analytics-outline' },
+  { id: 'motivator', label: 'Motivator', desc: 'Momentum & clear next action', icon: 'flame-outline' },
 ];
 
 const PERSONA_LABEL_MAP: Record<PersonaName, string> = {
-  assistant: 'Personal Assistant',
+  assistant: 'Assistant',
   mentor: 'Mentor',
   critic: 'Critic',
   motivator: 'Motivator',
 };
 
+const QUICK_STARTERS = [
+  'Show my projects and priorities',
+  'What is on my calendar this week?',
+  'Summarize recent important mail',
+  'Find free 1-hour slots tomorrow',
+];
+
 const STATUS_META = {
-  online: { color: '#34D399', label: 'Online' },
-  warming: { color: '#FBBF24', label: 'Waking assistant' },
-  degraded: { color: '#FB923C', label: 'Degraded' },
-  offline: { color: '#F87171', label: 'Offline' },
+  online: { color: colors.success, label: 'Online' },
+  warming: { color: colors.warning, label: 'Waking' },
+  degraded: { color: colors.warning, label: 'Fallback' },
+  offline: { color: colors.danger, label: 'Offline' },
 } as const;
 
 type DisplayRow =
@@ -105,7 +121,7 @@ async function copyTextSafe(text: string): Promise<boolean> {
       return true;
     }
   } catch {
-    // ignore
+    // ignore clipboard failures on restricted web contexts
   }
   return false;
 }
@@ -168,6 +184,16 @@ export default function ChatScreen() {
     void loadOutbox().then(setOutbox);
   }, []);
 
+  const invalidateDashboardCaches = useCallback(() => {
+    void Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['tasks'] }),
+      queryClient.invalidateQueries({ queryKey: ['events'] }),
+      queryClient.invalidateQueries({ queryKey: ['projects'] }),
+      queryClient.invalidateQueries({ queryKey: ['memory_facts'] }),
+      queryClient.invalidateQueries({ queryKey: ['profile'] }),
+    ]);
+  }, [queryClient]);
+
   const dispatchOutboxItem = useCallback(
     async (item: OutboxMessage) => {
       const { data } = await supabase.auth.getSession();
@@ -211,6 +237,7 @@ export default function ChatScreen() {
             },
             onAction: (action) => {
               setStreamingCards((prev) => [...prev, action]);
+              invalidateDashboardCaches();
               if (action.status === 'applied') {
                 showToast({
                   message: action.summary,
@@ -218,6 +245,7 @@ export default function ChatScreen() {
                   onUndo: () => {
                     void undoAction(token, action.action_id).then(() => {
                       void queryClient.invalidateQueries({ queryKey: CHAT_MESSAGES_KEY });
+                      invalidateDashboardCaches();
                     });
                   },
                 });
@@ -228,6 +256,7 @@ export default function ChatScreen() {
             },
             onDone: (done) => {
               setBackendStatus(done.degraded ? 'degraded' : 'online');
+              invalidateDashboardCaches();
             },
             onError: (err) => {
               showToast({ message: err.message || 'Assistant error' });
@@ -264,10 +293,9 @@ export default function ChatScreen() {
         setStreamingMeta(null);
       }
     },
-    [pinnedProjectId, queryClient, setBackendStatus, showToast],
+    [invalidateDashboardCaches, pinnedProjectId, queryClient, setBackendStatus, showToast],
   );
 
-  // Auto-flush queued outbox items when backend wakes (CHAT-04)
   useEffect(() => {
     if (backendStatus !== 'online' && backendStatus !== 'degraded') return;
     if (isStreaming || sendingOutboxRef.current) return;
@@ -280,7 +308,6 @@ export default function ChatScreen() {
     });
   }, [backendStatus, outbox, isStreaming, dispatchOutboxItem]);
 
-  // Poll /health while warming so queued messages auto-send once Render wakes
   useEffect(() => {
     if (backendStatus !== 'warming' || !isBackendConfigured) return undefined;
     const timer = setInterval(() => {
@@ -291,8 +318,8 @@ export default function ChatScreen() {
     return () => clearInterval(timer);
   }, [backendStatus, setBackendStatus]);
 
-  async function handleSend() {
-    const trimmed = inputText.trim();
+  async function handleSend(overrideText?: string) {
+    const trimmed = (overrideText ?? inputText).trim();
     if (!trimmed || isStreaming) return;
 
     const item: OutboxMessage = {
@@ -303,12 +330,14 @@ export default function ChatScreen() {
       status: backendStatus === 'warming' ? 'queued' : 'sending',
     };
 
-    setInputText('');
+    if (!overrideText) {
+      setInputText('');
+    }
     const nextOutbox = await enqueueOutboxMessage(item);
     setOutbox(nextOutbox);
 
     if (backendStatus === 'warming') {
-      showToast({ message: 'Backend waking — message queued and will auto-send.' });
+      showToast({ message: 'Assistant waking — message queued and will send shortly.' });
       return;
     }
     await dispatchOutboxItem(item);
@@ -361,14 +390,13 @@ export default function ChatScreen() {
     [dbMessages],
   );
 
-  // Inverted FlatList: index 0 is bottom (newest)
   const listRows: DisplayRow[] = useMemo(() => {
     const rows: DisplayRow[] = [];
     if (isStreaming && streamingMeta) {
       rows.push({
         kind: 'streaming',
         key: 'streaming-active',
-        content: streamingText || '...',
+        content: streamingText || 'Thinking...',
         persona: streamingMeta.persona,
         model: streamingMeta.model,
         tier: streamingMeta.tier,
@@ -387,51 +415,65 @@ export default function ChatScreen() {
       rows.push({ kind: 'db', key: msg.id, msg });
     }
     return rows;
-  }, [isStreaming, streamingMeta, streamingText, outbox, dbClientMsgIds, dbMessages]);
+  }, [
+    isStreaming,
+    streamingMeta,
+    streamingText,
+    streamingCards,
+    outbox,
+    dbClientMsgIds,
+    dbMessages,
+  ]);
 
   const status = STATUS_META[backendStatus];
+  const currentPersonaOpt =
+    PERSONA_OPTIONS.find((p) => p.id === activePersona) ?? PERSONA_OPTIONS[0];
 
   return (
-    <SafeAreaView style={styles.container}>
-      {/* Header: Persona chip + Backend status dot */}
+    <ScreenShell edges={['top', 'left', 'right']}>
+      {/* Top Bar — guaranteed below status bar */}
       <View style={styles.header}>
         <Pressable
-          style={styles.personaChip}
+          style={({ pressed }) => [styles.personaTrigger, pressed && styles.pressedSurface]}
           onPress={() => setPersonaModalVisible(true)}
         >
-          <Text style={styles.personaText}>{PERSONA_LABEL_MAP[activePersona]} ▾</Text>
+          <Ionicons name={currentPersonaOpt.icon} size={15} color={colors.accent} />
+          <Text style={styles.personaTriggerText}>{currentPersonaOpt.label}</Text>
+          <Ionicons name="chevron-down" size={14} color={colors.textMuted} />
         </Pressable>
 
         <View style={styles.statusPill}>
-          <View style={[styles.dot, { backgroundColor: status.color }]} />
+          <View style={[styles.statusDot, { backgroundColor: status.color }]} />
           <Text style={styles.statusText}>{status.label}</Text>
         </View>
       </View>
 
       {backendStatus === 'warming' ? (
-        <View style={styles.wakeBanner}>
-          <ActivityIndicator size="small" color="#FBBF24" />
-          <Text style={styles.wakeText}>
-            Waking your assistant (about 1 min). Tasks, Calendar & Projects work offline/directly.
+        <View style={styles.noticeBar}>
+          <ActivityIndicator size="small" color={colors.warning} />
+          <Text style={styles.noticeText}>
+            Waking server (~30s). Tasks, Calendar & Projects work immediately.
           </Text>
         </View>
       ) : null}
 
       {gmailStatus?.status === 'needs_reauth' ? (
-        <Pressable style={styles.reauthBanner} onPress={() => router.push('/mail')}>
-          <Text style={styles.reauthText}>
-            Reconnect Gmail: token expired or revoked. Tap for Mail Digest details.
+        <Pressable style={styles.alertBar} onPress={() => router.push('/mail')}>
+          <Ionicons name="alert-circle-outline" size={15} color={colors.danger} />
+          <Text style={styles.alertText}>
+            Gmail reconnect needed — tap for Mail Digest details
           </Text>
         </Pressable>
       ) : null}
 
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={60}
+        behavior="padding"
+        keyboardVerticalOffset={Platform.OS === 'ios' ? 60 : 0}
       >
         <FlatList
           inverted
+          keyboardShouldPersistTaps="handled"
           data={listRows}
           keyExtractor={(item) => item.key}
           contentContainerStyle={styles.listContent}
@@ -443,27 +485,43 @@ export default function ChatScreen() {
           onEndReachedThreshold={0.3}
           ListFooterComponent={
             isFetchingNextPage || isLoading ? (
-              <ActivityIndicator style={styles.loader} color="#60A5FA" />
+              <ActivityIndicator style={styles.loader} color={colors.accent} />
             ) : undefined
           }
           ListEmptyComponent={
             !isLoading ? (
               <View style={styles.emptyBox}>
+                <View style={styles.brandGlyph}>
+                  <Ionicons name="sparkles" size={22} color={colors.accent} />
+                </View>
                 <Text style={styles.emptyTitle}>Pilot Assistant</Text>
                 <Text style={styles.emptyCopy}>
-                  One persistent thread across all personas. Ask anything, or try
-                  `/persona critic`, `@mentor`, or `/usage`.
+                  Full access to your tasks, calendar, projects, memory, and mail.
                 </Text>
+                <View style={styles.startersWrap}>
+                  {QUICK_STARTERS.map((prompt) => (
+                    <Pressable
+                      key={prompt}
+                      style={({ pressed }) => [styles.starterChip, pressed && styles.pressedSurface]}
+                      onPress={() => void handleSend(prompt)}
+                    >
+                      <Text style={styles.starterText}>{prompt}</Text>
+                      <Ionicons name="arrow-forward" size={13} color={colors.textMuted} />
+                    </Pressable>
+                  ))}
+                </View>
               </View>
             ) : undefined
           }
           renderItem={({ item }) => {
             if (item.kind === 'streaming') {
               return (
-                <View style={styles.assistantBubble}>
-                  <Text style={styles.roleTag}>
-                    {PERSONA_LABEL_MAP[item.persona]} · {item.tier}
-                  </Text>
+                <View style={styles.assistantTurn}>
+                  <View style={styles.assistantHeader}>
+                    <Text style={styles.roleTag}>
+                      {PERSONA_LABEL_MAP[item.persona]} · {item.tier}
+                    </Text>
+                  </View>
                   <SafeMarkdown content={item.content} />
                   {item.cards.map((card, idx) =>
                     card.type === 'action' ? (
@@ -486,11 +544,11 @@ export default function ChatScreen() {
                       {o.status === 'failed'
                         ? 'Failed'
                         : o.status === 'queued'
-                          ? 'Queued (waking...)'
+                          ? 'Queued'
                           : 'Sending...'}
                     </Text>
                     {o.status === 'failed' ? (
-                      <Pressable onPress={() => void dispatchOutboxItem(o)}>
+                      <Pressable onPress={() => void dispatchOutboxItem(o)} hitSlop={8}>
                         <Text style={styles.retryText}>Retry</Text>
                       </Pressable>
                     ) : null}
@@ -523,14 +581,16 @@ export default function ChatScreen() {
 
             return (
               <Pressable
-                style={styles.assistantBubble}
+                style={styles.assistantTurn}
                 onLongPress={() => setSelectedMsgMeta(m)}
               >
                 {m.persona ? (
-                  <Text style={styles.roleTag}>
-                    {PERSONA_LABEL_MAP[m.persona]}
-                    {m.status === 'streaming' ? ' · streaming' : ''}
-                  </Text>
+                  <View style={styles.assistantHeader}>
+                    <Text style={styles.roleTag}>
+                      {PERSONA_LABEL_MAP[m.persona]}
+                      {m.status === 'streaming' ? ' · streaming' : ''}
+                    </Text>
+                  </View>
                 ) : null}
                 <SafeMarkdown content={m.content} />
                 {Array.isArray(m.cards)
@@ -559,44 +619,58 @@ export default function ChatScreen() {
           }}
         />
 
-        {/* Pinned project chip (PROJ-09) */}
         {pinnedProjectId ? (
           <View style={styles.pinnedRow}>
-            <Text style={styles.pinnedText}>
-              Pinned project:{' '}
-              {projects.find((p) => p.id === pinnedProjectId)?.title ?? pinnedProjectId.slice(0, 8)}
-            </Text>
-            <Pressable onPress={() => setPinnedProjectId(null)}>
-              <Text style={styles.pinnedClear}>✕</Text>
+            <View style={styles.pinnedLeft}>
+              <Ionicons name="link-outline" size={14} color={colors.accent} />
+              <Text style={styles.pinnedText} numberOfLines={1}>
+                Context:{' '}
+                {projects.find((p) => p.id === pinnedProjectId)?.title ??
+                  pinnedProjectId.slice(0, 8)}
+              </Text>
+            </View>
+            <Pressable onPress={() => setPinnedProjectId(null)} hitSlop={8}>
+              <Ionicons name="close" size={16} color={colors.textMuted} />
             </Pressable>
           </View>
         ) : null}
 
-        {/* Composer */}
-        <View style={styles.composer}>
-          <TextInput
-            style={styles.input}
-            value={inputText}
-            onChangeText={setInputText}
-            placeholder={`Message ${PERSONA_LABEL_MAP[activePersona]}...`}
-            placeholderTextColor="#6B7280"
-            multiline
-            maxLength={4000}
-            editable={!isStreaming}
-          />
-          {isStreaming ? (
-            <Pressable style={styles.stopBtn} onPress={() => void handleStop()}>
-              <Text style={styles.stopText}>Stop</Text>
-            </Pressable>
-          ) : (
-            <Pressable
-              style={[styles.sendBtn, !inputText.trim() && styles.sendBtnDisabled]}
-              onPress={() => void handleSend()}
-              disabled={!inputText.trim()}
-            >
-              <Text style={styles.sendText}>Send</Text>
-            </Pressable>
-          )}
+        {/* Floating Obsidian Composer Dock */}
+        <View style={styles.composerOuter}>
+          <View style={styles.composerPill}>
+            <TextInput
+              style={styles.input}
+              value={inputText}
+              onChangeText={setInputText}
+              placeholder={`Message ${PERSONA_LABEL_MAP[activePersona]}...`}
+              placeholderTextColor={colors.textMuted}
+              multiline
+              maxLength={4000}
+              editable={!isStreaming}
+            />
+            {isStreaming ? (
+              <Pressable
+                style={styles.stopBtn}
+                onPress={() => void handleStop()}
+                accessibilityLabel="Stop generation"
+              >
+                <Ionicons name="stop" size={16} color={colors.danger} />
+              </Pressable>
+            ) : (
+              <Pressable
+                style={[styles.sendBtn, !inputText.trim() && styles.sendBtnDisabled]}
+                onPress={() => void handleSend()}
+                disabled={!inputText.trim()}
+                accessibilityLabel="Send message"
+              >
+                <Ionicons
+                  name="arrow-up"
+                  size={18}
+                  color={inputText.trim() ? colors.ctaText : colors.textMuted}
+                />
+              </Pressable>
+            )}
+          </View>
         </View>
       </KeyboardAvoidingView>
 
@@ -612,25 +686,35 @@ export default function ChatScreen() {
           onPress={() => setPersonaModalVisible(false)}
         >
           <Pressable style={styles.modalCard} onPress={() => {}}>
-            <Text style={styles.modalTitle}>Switch Persona</Text>
-            {PERSONA_OPTIONS.map((opt) => (
-              <Pressable
-                key={opt.id}
-                style={[
-                  styles.personaOpt,
-                  activePersona === opt.id && styles.personaOptActive,
-                ]}
-                onPress={() => void handleSelectPersona(opt.id)}
-              >
-                <Text style={styles.personaOptTitle}>{opt.label}</Text>
-                <Text style={styles.personaOptDesc}>{opt.desc}</Text>
-              </Pressable>
-            ))}
+            <Text style={styles.modalTitle}>Voice & Persona</Text>
+            {PERSONA_OPTIONS.map((opt) => {
+              const selected = activePersona === opt.id;
+              return (
+                <Pressable
+                  key={opt.id}
+                  style={[styles.personaOpt, selected && styles.personaOptActive]}
+                  onPress={() => void handleSelectPersona(opt.id)}
+                >
+                  <Ionicons
+                    name={opt.icon}
+                    size={18}
+                    color={selected ? colors.accent : colors.textSecondary}
+                  />
+                  <View style={styles.flex}>
+                    <Text style={styles.personaOptTitle}>{opt.label}</Text>
+                    <Text style={styles.personaOptDesc}>{opt.desc}</Text>
+                  </View>
+                  {selected ? (
+                    <Ionicons name="checkmark-circle" size={18} color={colors.accent} />
+                  ) : null}
+                </Pressable>
+              );
+            })}
           </Pressable>
         </Pressable>
       </Modal>
 
-      {/* Message Metadata + Copy Modal (CHAT-11, CHAT-12) */}
+      {/* Message Metadata Modal */}
       <Modal
         visible={selectedMsgMeta !== null}
         transparent
@@ -650,8 +734,7 @@ export default function ChatScreen() {
                   Persona: {selectedMsgMeta.persona ?? '—'}
                 </Text>
                 <Text style={styles.metaItem}>
-                  Tier / Model: {selectedMsgMeta.tier ?? '—'} /{' '}
-                  {selectedMsgMeta.model ?? '—'}
+                  Tier / Model: {selectedMsgMeta.tier ?? '—'} / {selectedMsgMeta.model ?? '—'}
                 </Text>
                 <Text style={styles.metaItem}>
                   Tokens (in/out/cached): {selectedMsgMeta.tokens_in ?? '—'} /{' '}
@@ -659,26 +742,26 @@ export default function ChatScreen() {
                   {selectedMsgMeta.cached_tokens ?? '—'}
                 </Text>
                 <Pressable
-                  style={styles.copyBtn}
+                  style={styles.primaryModalBtn}
                   onPress={async () => {
                     const ok = await copyTextSafe(selectedMsgMeta.content);
                     setSelectedMsgMeta(null);
                     showToast({
-                      message: ok ? 'Copied message to clipboard' : 'Copy unavailable on this platform',
+                      message: ok ? 'Copied to clipboard' : 'Copy unavailable on this platform',
                     });
                   }}
                 >
-                  <Text style={styles.copyBtnText}>Copy Message</Text>
+                  <Text style={styles.primaryModalBtnText}>Copy Message</Text>
                 </Pressable>
                 <Pressable
-                  style={styles.saveProjBtn}
+                  style={styles.secondaryModalBtn}
                   onPress={() => {
                     const target = selectedMsgMeta;
                     setSelectedMsgMeta(null);
                     setSaveProjModalMsg(target);
                   }}
                 >
-                  <Text style={styles.saveProjBtnText}>Save to Project</Text>
+                  <Text style={styles.secondaryModalBtnText}>Save to Project</Text>
                 </Pressable>
               </View>
             ) : null}
@@ -686,7 +769,7 @@ export default function ChatScreen() {
         </Pressable>
       </Modal>
 
-      {/* Save Message to Project Modal (PROJ-07) */}
+      {/* Save Message to Project Modal */}
       <Modal
         visible={saveProjModalMsg !== null}
         transparent
@@ -736,46 +819,48 @@ export default function ChatScreen() {
                     showToast({ message: `Saved to ${proj.title}` });
                   }}
                 >
-                  <Text style={styles.personaOptTitle}>
-                    {proj.icon ? `${proj.icon} ` : ''}
-                    {proj.title}
-                  </Text>
+                  <Ionicons name="folder-outline" size={16} color={colors.accent} />
+                  <Text style={styles.personaOptTitle}>{proj.title}</Text>
                 </Pressable>
               ))}
           </Pressable>
         </Pressable>
       </Modal>
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0B0D12',
-  },
   flex: {
     flex: 1,
   },
   header: {
+    minHeight: 54,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+    backgroundColor: colors.bg,
   },
-  personaChip: {
-    backgroundColor: '#172033',
-    borderColor: '#2B3B5E',
+  personaTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 6,
+    borderRadius: radius.pill,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
   },
-  personaText: {
-    color: '#93C5FD',
+  pressedSurface: {
+    backgroundColor: colors.surfacePressed,
+  },
+  personaTriggerText: {
+    color: colors.text,
     fontSize: 13,
     fontWeight: '600',
   },
@@ -783,80 +868,127 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: radius.pill,
+    backgroundColor: colors.bgSubtle,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
   },
-  dot: {
-    width: 8,
-    height: 8,
+  statusDot: {
+    width: 7,
+    height: 7,
     borderRadius: 4,
   },
   statusText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '500',
   },
-  wakeBanner: {
+  noticeBar: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    backgroundColor: '#29200C',
-    borderBottomWidth: 1,
-    borderBottomColor: '#78350F',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    gap: space.sm,
+    backgroundColor: colors.warningSoft,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.accentBorder,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
   },
-  wakeText: {
+  noticeText: {
     flex: 1,
-    color: '#FDE68A',
+    color: colors.text,
     fontSize: 12,
   },
-  reauthBanner: {
-    backgroundColor: '#3B181A',
-    borderBottomWidth: 1,
-    borderBottomColor: '#991B1B',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+  alertBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    backgroundColor: colors.dangerSoft,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.dangerBorder,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.sm,
   },
-  reauthText: {
-    color: '#FCA5A5',
+  alertText: {
+    color: colors.danger,
     fontSize: 12,
     fontWeight: '600',
   },
   listContent: {
-    paddingHorizontal: 14,
-    paddingVertical: 14,
-    gap: 10,
+    paddingHorizontal: space.lg,
+    paddingTop: space.md,
+    paddingBottom: space.lg,
+    gap: 14,
   },
   loader: {
-    paddingVertical: 12,
+    paddingVertical: space.md,
   },
   emptyBox: {
     alignItems: 'center',
-    paddingVertical: 48,
-    paddingHorizontal: 24,
+    paddingVertical: 36,
+    paddingHorizontal: space.md,
+  },
+  brandGlyph: {
+    width: 48,
+    height: 48,
+    borderRadius: radius.pill,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: colors.accentBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: space.md,
   },
   emptyTitle: {
-    color: '#F3F4F6',
-    fontSize: 18,
+    color: colors.text,
+    fontSize: 20,
     fontWeight: '700',
-    marginBottom: 8,
+    letterSpacing: -0.35,
+    marginBottom: space.xs,
   },
   emptyCopy: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 14,
     textAlign: 'center',
     lineHeight: 20,
+    marginBottom: space.lg,
+    maxWidth: 300,
+  },
+  startersWrap: {
+    width: '100%',
+    gap: space.sm,
+  },
+  starterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  starterText: {
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: '500',
   },
   userBubble: {
     alignSelf: 'flex-end',
-    maxWidth: '85%',
-    backgroundColor: '#1E3A8A',
-    borderRadius: 14,
+    maxWidth: '84%',
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    borderRadius: 18,
+    borderBottomRightRadius: 6,
     paddingHorizontal: 14,
     paddingVertical: 10,
     gap: 4,
   },
   userText: {
-    color: '#F9FAFB',
+    color: colors.text,
     fontSize: 15,
     lineHeight: 21,
   },
@@ -867,184 +999,193 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   outboxStatus: {
-    color: '#93C5FD',
+    color: colors.textMuted,
     fontSize: 11,
   },
   retryText: {
-    color: '#FCA5A5',
+    color: colors.danger,
     fontSize: 11,
     fontWeight: '700',
   },
-  assistantBubble: {
-    alignSelf: 'flex-start',
-    maxWidth: '94%',
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
-    borderWidth: 1,
-    borderRadius: 14,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+  assistantTurn: {
+    alignSelf: 'stretch',
+    paddingVertical: 4,
+    gap: 6,
+  },
+  assistantHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 6,
   },
   roleTag: {
-    color: '#60A5FA',
+    color: colors.accent,
     fontSize: 11,
     fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.6,
   },
   dividerRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    marginVertical: 6,
+    marginVertical: 4,
   },
   dividerLine: {
     flex: 1,
-    height: 1,
-    backgroundColor: '#1F2636',
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.border,
   },
   dividerText: {
-    color: '#6B7280',
+    color: colors.textMuted,
     fontSize: 11,
-    fontWeight: '600',
-  },
-  composer: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderTopWidth: 1,
-    borderTopColor: '#1F2636',
-    backgroundColor: '#0F131C',
-  },
-  input: {
-    flex: 1,
-    maxHeight: 120,
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
-    borderWidth: 1,
-    borderRadius: 12,
-    color: '#F9FAFB',
-    fontSize: 15,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  sendBtn: {
-    backgroundColor: '#60A5FA',
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 11,
-  },
-  sendBtnDisabled: {
-    opacity: 0.45,
-  },
-  sendText: {
-    color: '#0B0D12',
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  stopBtn: {
-    backgroundColor: '#7F1D1D',
-    borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 11,
-  },
-  stopText: {
-    color: '#FCA5A5',
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.65)',
-    justifyContent: 'center',
-    padding: 20,
-  },
-  modalCard: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
-    borderWidth: 1,
-    borderRadius: 16,
-    padding: 18,
-    gap: 10,
-  },
-  modalTitle: {
-    color: '#F3F4F6',
-    fontSize: 17,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  personaOpt: {
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
-    gap: 2,
-  },
-  personaOptActive: {
-    borderColor: '#60A5FA',
-    backgroundColor: '#172554',
-  },
-  personaOptTitle: {
-    color: '#F3F4F6',
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  personaOptDesc: {
-    color: '#9CA3AF',
-    fontSize: 12,
-  },
-  metaList: {
-    gap: 8,
-  },
-  metaItem: {
-    color: '#D1D5DB',
-    fontSize: 13,
-  },
-  copyBtn: {
-    marginTop: 8,
-    backgroundColor: '#60A5FA',
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: 'center',
-  },
-  copyBtnText: {
-    color: '#0B0D12',
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  saveProjBtn: {
-    backgroundColor: '#1E293B',
-    borderColor: '#334155',
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingVertical: 11,
-    alignItems: 'center',
-  },
-  saveProjBtnText: {
-    color: '#93C5FD',
-    fontSize: 14,
     fontWeight: '600',
   },
   pinnedRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#172033',
-    borderTopWidth: 1,
-    borderTopColor: '#2B3B5E',
-    paddingHorizontal: 14,
+    backgroundColor: colors.accentSoft,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.accentBorder,
+    paddingHorizontal: space.lg,
     paddingVertical: 7,
   },
+  pinnedLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
   pinnedText: {
-    color: '#93C5FD',
+    flex: 1,
+    color: colors.accent,
     fontSize: 12,
     fontWeight: '600',
   },
-  pinnedClear: {
-    color: '#9CA3AF',
+  composerOuter: {
+    paddingHorizontal: space.md,
+    paddingTop: space.sm,
+    paddingBottom: space.md,
+    backgroundColor: colors.bg,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  composerPill: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: space.sm,
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
+    borderWidth: 1,
+    borderRadius: 22,
+    paddingLeft: 16,
+    paddingRight: 6,
+    paddingVertical: 6,
+  },
+  input: {
+    flex: 1,
+    maxHeight: 120,
+    minHeight: 36,
+    color: colors.text,
+    fontSize: 15,
+    paddingVertical: 7,
+  },
+  sendBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.pill,
+    backgroundColor: colors.ctaBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sendBtnDisabled: {
+    backgroundColor: colors.surfaceElevated,
+  },
+  stopBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.pill,
+    backgroundColor: colors.dangerSoft,
+    borderWidth: 1,
+    borderColor: colors.dangerBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  backdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
+    borderWidth: 1,
+    borderRadius: radius.lg,
+    padding: 18,
+    gap: 10,
+  },
+  modalTitle: {
+    color: colors.text,
+    fontSize: 17,
+    fontWeight: '700',
+    letterSpacing: -0.25,
+    marginBottom: 4,
+  },
+  personaOpt: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: radius.md,
+    padding: 12,
+  },
+  personaOptActive: {
+    borderColor: colors.accentBorder,
+    backgroundColor: colors.accentSoft,
+  },
+  personaOptTitle: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  personaOptDesc: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    marginTop: 1,
+  },
+  metaList: {
+    gap: 8,
+  },
+  metaItem: {
+    color: colors.textSecondary,
     fontSize: 13,
-    paddingHorizontal: 6,
+  },
+  primaryModalBtn: {
+    marginTop: 8,
+    backgroundColor: colors.ctaBg,
+    borderRadius: radius.md,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  primaryModalBtnText: {
+    color: colors.ctaText,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  secondaryModalBtn: {
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.borderStrong,
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  secondaryModalBtnText: {
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: '600',
   },
 });

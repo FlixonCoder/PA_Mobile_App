@@ -58,10 +58,9 @@ async def export_all_user_data(
     counts: dict[str, int] = {}
 
     for table in EXPORT_TABLES:
-        id_col = "id" if table == "profiles" else "user_id"
         rows = await db.select(
             table,
-            params={id_col: f"eq.{user_id}", "select": "*", "limit": "5000"},
+            params={"user_id": f"eq.{user_id}", "select": "*", "limit": "5000"},
         )
         data[table] = rows
         counts[table] = len(rows)
@@ -104,7 +103,7 @@ async def delete_all_user_data(
     # Keep the auth-linked profile row valid while wiping personal settings and name.
     await db.update(
         "profiles",
-        params={"id": f"eq.{user_id}"},
+        params={"user_id": f"eq.{user_id}"},
         payload={"display_name": None, "settings": {}},
     )
     return counts

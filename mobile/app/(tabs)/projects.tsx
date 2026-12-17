@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import {
@@ -14,6 +15,10 @@ import {
 
 import { useCreateProject, useProjects } from '@/api/queries/projects';
 import { useTasks } from '@/api/queries/tasks';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { ScreenShell } from '@/components/ui/ScreenShell';
+import { colors, radius, space } from '@/theme/tokens';
 import type { Project, ProjectStatus } from '@/types/db';
 
 type StatusFilter = 'all' | ProjectStatus;
@@ -40,7 +45,6 @@ export default function ProjectsScreen() {
   const [showArchived, setShowArchived] = useState(false);
 
   const [newModalVisible, setNewModalVisible] = useState(false);
-  const [newIcon, setNewIcon] = useState('🚀');
   const [newTitle, setNewTitle] = useState('');
 
   const progressByProject = useMemo(() => {
@@ -82,10 +86,10 @@ export default function ProjectsScreen() {
   }, [projects, search, statusFilter, sortBy, showArchived]);
 
   async function handleCreateProject() {
-    const cleanTitle = newTitle.trim() || 'Untitled';
+    const cleanTitle = newTitle.trim() || 'Untitled Project';
     const created = await createProject.mutateAsync({
       title: cleanTitle,
-      icon: newIcon.trim() || '📌',
+      icon: null,
     });
     setNewModalVisible(false);
     setNewTitle('');
@@ -93,22 +97,31 @@ export default function ProjectsScreen() {
   }
 
   return (
-    <View style={styles.container}>
-      <View style={styles.topBar}>
-        <View style={styles.searchRow}>
+    <ScreenShell edges={['top', 'left', 'right']}>
+      <ScreenHeader
+        title="Projects"
+        subtitle={`${filteredProjects.length} ${showArchived ? 'archived' : 'active'}`}
+        rightSlot={
+          <Pressable
+            style={({ pressed }) => [styles.headerCta, pressed && styles.headerCtaPressed]}
+            onPress={() => setNewModalVisible(true)}
+          >
+            <Ionicons name="add" size={18} color={colors.ctaText} />
+            <Text style={styles.headerCtaText}>New</Text>
+          </Pressable>
+        }
+      />
+
+      <View style={styles.controlsBar}>
+        <View style={styles.searchWrap}>
+          <Ionicons name="search-outline" size={15} color={colors.textMuted} />
           <TextInput
             style={styles.searchInput}
             value={search}
             onChangeText={setSearch}
-            placeholder="Search projects..."
-            placeholderTextColor="#6B7280"
+            placeholder="Search projects or tags..."
+            placeholderTextColor={colors.textMuted}
           />
-          <Pressable
-            style={styles.newBtn}
-            onPress={() => setNewModalVisible(true)}
-          >
-            <Text style={styles.newBtnText}>+ New</Text>
-          </Pressable>
         </View>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.filterRow}>
@@ -153,16 +166,21 @@ export default function ProjectsScreen() {
         data={filteredProjects}
         keyExtractor={(item) => item.id}
         refreshControl={
-          <RefreshControl refreshing={isLoading} onRefresh={() => void refetch()} />
+          <RefreshControl
+            refreshing={isLoading}
+            onRefresh={() => void refetch()}
+            tintColor={colors.accent}
+          />
         }
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
-          <View style={styles.emptyBox}>
-            <Text style={styles.emptyTitle}>No projects yet</Text>
-            <Text style={styles.emptyCopy}>
-              Tap "+ New" to create a Notion-style project page with blocks and linked tasks.
-            </Text>
-          </View>
+          <EmptyState
+            icon="folder-open-outline"
+            title="No projects here"
+            description="Create a workspace page with blocks, linked tasks, and scheduled meetings."
+            actionLabel="Create Project"
+            onAction={() => setNewModalVisible(true)}
+          />
         }
         renderItem={({ item }) => {
           const prog = progressByProject.get(item.id) ?? { done: 0, total: 0 };
@@ -173,14 +191,16 @@ export default function ProjectsScreen() {
 
           return (
             <Pressable
-              style={styles.card}
+              style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
               onPress={() => router.push(`/projects/${item.id}`)}
             >
               <View style={styles.cardHeader}>
-                <Text style={styles.cardTitle}>
-                  {item.icon ? `${item.icon} ` : '📄 '}
-                  {item.title}
-                </Text>
+                <View style={styles.cardTitleRow}>
+                  <Ionicons name="folder-outline" size={17} color={colors.accent} />
+                  <Text style={styles.cardTitle} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                </View>
                 <Text style={styles.priority}>P{item.priority}</Text>
               </View>
 
@@ -214,23 +234,15 @@ export default function ProjectsScreen() {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>New Project</Text>
-            <View style={styles.modalInputs}>
-              <TextInput
-                style={styles.iconInput}
-                value={newIcon}
-                onChangeText={setNewIcon}
-                maxLength={4}
-              />
-              <TextInput
-                style={styles.titleInput}
-                value={newTitle}
-                onChangeText={setNewTitle}
-                placeholder="Project name"
-                placeholderTextColor="#6B7280"
-                autoFocus
-                onSubmitEditing={handleCreateProject}
-              />
-            </View>
+            <TextInput
+              style={styles.titleInput}
+              value={newTitle}
+              onChangeText={setNewTitle}
+              placeholder="Project name"
+              placeholderTextColor={colors.textMuted}
+              autoFocus
+              onSubmitEditing={handleCreateProject}
+            />
             <View style={styles.modalActions}>
               <Pressable
                 style={styles.cancelBtn}
@@ -245,80 +257,83 @@ export default function ProjectsScreen() {
           </View>
         </View>
       </Modal>
-    </View>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0B0D12',
-  },
-  topBar: {
-    backgroundColor: '#0F131C',
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    gap: 8,
-  },
-  searchRow: {
+  headerCta: {
     flexDirection: 'row',
-    gap: 8,
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: colors.ctaBg,
+    borderRadius: radius.pill,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+  },
+  headerCtaPressed: {
+    opacity: 0.85,
+  },
+  headerCtaText: {
+    color: colors.ctaText,
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  controlsBar: {
+    backgroundColor: colors.bg,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
+    gap: space.sm,
+  },
+  searchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: radius.sm,
+    paddingHorizontal: 10,
   },
   searchInput: {
     flex: 1,
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
-    borderWidth: 1,
-    borderRadius: 10,
-    color: '#F3F4F6',
-    fontSize: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-  },
-  newBtn: {
-    backgroundColor: '#60A5FA',
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    justifyContent: 'center',
-  },
-  newBtnText: {
-    color: '#0B0D12',
-    fontSize: 14,
-    fontWeight: '700',
+    color: colors.text,
+    fontSize: 13,
+    paddingVertical: 8,
   },
   filterRow: {
     flexGrow: 0,
   },
   chip: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 6,
     marginRight: 6,
   },
   chipActive: {
-    backgroundColor: '#1E3A8A',
-    borderColor: '#60A5FA',
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accentBorder,
   },
   chipText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },
   chipTextActive: {
-    color: '#DBEAFE',
+    color: colors.accent,
   },
   sortRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
   },
   sortLabel: {
-    color: '#6B7280',
+    color: colors.textMuted,
     fontSize: 12,
   },
   sortChip: {
@@ -327,43 +342,53 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   sortChipActive: {
-    backgroundColor: '#1E293B',
+    backgroundColor: colors.surfaceElevated,
   },
   sortText: {
-    color: '#6B7280',
+    color: colors.textMuted,
     fontSize: 12,
     textTransform: 'capitalize',
   },
   sortTextActive: {
-    color: '#93C5FD',
+    color: colors.accent,
     fontWeight: '600',
   },
   listContent: {
-    padding: 14,
-    paddingBottom: 90,
+    padding: space.lg,
+    paddingBottom: 96,
     gap: 10,
   },
   card: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 14,
-    gap: 8,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.md,
+    padding: 15,
+    gap: 9,
+  },
+  cardPressed: {
+    backgroundColor: colors.surfacePressed,
   },
   cardHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: space.sm,
+  },
+  cardTitleRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   cardTitle: {
     flex: 1,
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 16,
     fontWeight: '700',
   },
   priority: {
-    color: '#93C5FD',
+    color: colors.accent,
     fontSize: 12,
     fontWeight: '700',
   },
@@ -373,8 +398,8 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   statusPill: {
-    backgroundColor: '#1E293B',
-    color: '#CBD5E1',
+    backgroundColor: colors.surfaceElevated,
+    color: colors.textSecondary,
     fontSize: 11,
     fontWeight: '600',
     paddingHorizontal: 8,
@@ -382,12 +407,12 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   metaText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
   },
   staleBadge: {
-    backgroundColor: '#2E1E0F',
-    color: '#FBBF24',
+    backgroundColor: colors.warningSoft,
+    color: colors.warning,
     fontSize: 11,
     fontWeight: '600',
     paddingHorizontal: 7,
@@ -401,81 +426,49 @@ const styles = StyleSheet.create({
   },
   progressTrack: {
     flex: 1,
-    height: 6,
+    height: 5,
     borderRadius: 3,
-    backgroundColor: '#1F2636',
+    backgroundColor: colors.surfaceElevated,
     overflow: 'hidden',
   },
   progressFill: {
     height: '100%',
-    backgroundColor: '#34D399',
+    backgroundColor: colors.accent,
   },
   progressLabel: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     minWidth: 32,
     textAlign: 'right',
   },
-  emptyBox: {
-    alignItems: 'center',
-    paddingVertical: 48,
-    paddingHorizontal: 20,
-  },
-  emptyTitle: {
-    color: '#F3F4F6',
-    fontSize: 16,
-    fontWeight: '700',
-    marginBottom: 6,
-  },
-  emptyCopy: {
-    color: '#9CA3AF',
-    fontSize: 13,
-    textAlign: 'center',
-  },
   modalBackdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.65)',
+    backgroundColor: 'rgba(0,0,0,0.72)',
     justifyContent: 'center',
     padding: 20,
   },
   modalCard: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 16,
+    borderRadius: radius.lg,
     padding: 20,
     gap: 14,
   },
   modalTitle: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 17,
     fontWeight: '700',
   },
-  modalInputs: {
-    flexDirection: 'row',
-    gap: 8,
-  },
-  iconInput: {
-    width: 52,
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
-    borderWidth: 1,
-    borderRadius: 10,
-    color: '#F9FAFB',
-    fontSize: 18,
-    textAlign: 'center',
-    paddingVertical: 10,
-  },
   titleInput: {
-    flex: 1,
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 10,
-    color: '#F9FAFB',
+    borderRadius: radius.md,
+    color: colors.text,
     fontSize: 15,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 11,
   },
   modalActions: {
     flexDirection: 'row',
@@ -487,18 +480,18 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
   },
   cancelText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 14,
     fontWeight: '600',
   },
   createBtn: {
-    backgroundColor: '#60A5FA',
-    borderRadius: 10,
+    backgroundColor: colors.ctaBg,
+    borderRadius: radius.pill,
     paddingHorizontal: 18,
     paddingVertical: 10,
   },
   createText: {
-    color: '#0B0D12',
+    color: colors.ctaText,
     fontSize: 14,
     fontWeight: '700',
   },

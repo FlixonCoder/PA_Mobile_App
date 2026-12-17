@@ -1,3 +1,4 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
@@ -6,7 +7,6 @@ import {
   FlatList,
   Linking,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
@@ -22,7 +22,11 @@ import {
 } from '@/api/queries/news';
 import { useProfile } from '@/api/queries/profile';
 import { supabase } from '@/api/supabase';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { ScreenShell } from '@/components/ui/ScreenShell';
 import { useUIStore } from '@/store/ui';
+import { colors, radius, space } from '@/theme/tokens';
 import type { NewsItem } from '@/types/db';
 
 function formatWhen(iso: string | null): string {
@@ -101,20 +105,22 @@ export default function NewsScreen() {
   }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.navBar}>
-        <Pressable onPress={() => router.back()}>
-          <Text style={styles.backText}>‹ Back</Text>
-        </Pressable>
-        <Text style={styles.navTitle}>News Digest</Text>
-        <Pressable
-          style={styles.refreshBtn}
-          onPress={() => void handleRefresh()}
-          disabled={refreshing}
-        >
-          <Text style={styles.refreshText}>{refreshing ? 'Syncing...' : 'Refresh'}</Text>
-        </Pressable>
-      </View>
+    <ScreenShell>
+      <ScreenHeader
+        title="News Digest"
+        subtitle={`${sources.filter((s) => s.enabled).length} active source(s)`}
+        showBack
+        rightSlot={
+          <Pressable
+            style={styles.refreshBtn}
+            onPress={() => void handleRefresh()}
+            disabled={refreshing}
+          >
+            <Ionicons name="refresh-outline" size={14} color={colors.text} />
+            <Text style={styles.refreshText}>{refreshing ? 'Syncing' : 'Refresh'}</Text>
+          </Pressable>
+        }
+      />
 
       {disabledSources.length > 0 ? (
         <Pressable style={styles.warnBanner} onPress={() => router.push('/settings')}>
@@ -149,18 +155,19 @@ export default function NewsScreen() {
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
           isLoading ? (
-            <ActivityIndicator style={styles.loader} color="#60A5FA" />
+            <ActivityIndicator style={styles.loader} color={colors.accent} />
           ) : (
-            <View style={styles.emptyBox}>
-              <Text style={styles.emptyText}>
-                {sources.length === 0
-                  ? 'No news sources configured yet. Add sources and topics in Settings.'
-                  : 'No news items cached yet. Tap Refresh to fetch from your sources.'}
-              </Text>
-              <Pressable style={styles.settingsBtn} onPress={() => router.push('/settings')}>
-                <Text style={styles.settingsBtnText}>Manage Topics & Sources</Text>
-              </Pressable>
-            </View>
+            <EmptyState
+              icon="newspaper-outline"
+              title="No news items cached"
+              description={
+                sources.length === 0
+                  ? 'Add sources and topics in Settings or ask the assistant to add one.'
+                  : 'Tap Refresh to fetch latest articles from your configured sources.'
+              }
+              actionLabel="Manage Sources"
+              onAction={() => router.push('/settings')}
+            />
           )
         }
         renderItem={({ item }) => (
@@ -189,130 +196,87 @@ export default function NewsScreen() {
           </View>
         )}
       />
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0B0D12',
-  },
-  navBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
-  },
-  backText: {
-    color: '#93C5FD',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  navTitle: {
-    color: '#F3F4F6',
-    fontSize: 16,
-    fontWeight: '700',
-  },
   refreshBtn: {
-    backgroundColor: '#1E293B',
-    borderColor: '#334155',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 8,
+    borderRadius: radius.pill,
     paddingHorizontal: 12,
-    paddingVertical: 6,
+    paddingVertical: 7,
   },
   refreshText: {
-    color: '#93C5FD',
+    color: colors.text,
     fontSize: 12,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   warnBanner: {
-    backgroundColor: '#3B181A',
-    borderBottomWidth: 1,
-    borderBottomColor: '#991B1B',
-    padding: 12,
+    backgroundColor: colors.dangerSoft,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.dangerBorder,
+    padding: space.md,
     gap: 2,
   },
   warnTitle: {
-    color: '#FCA5A5',
+    color: colors.danger,
     fontSize: 12,
     fontWeight: '700',
   },
   warnCopy: {
-    color: '#FECACA',
+    color: colors.textSecondary,
     fontSize: 11,
   },
   topicWrap: {
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
   },
   topicBar: {
     flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    gap: space.sm,
+    paddingHorizontal: space.lg,
+    paddingVertical: space.md,
   },
   topicPill: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: radius.pill,
     paddingHorizontal: 12,
-    paddingVertical: 5,
+    paddingVertical: 6,
   },
   topicPillActive: {
-    backgroundColor: '#1E3A8A',
-    borderColor: '#60A5FA',
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accentBorder,
   },
   topicText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },
   topicTextActive: {
-    color: '#DBEAFE',
+    color: colors.accent,
   },
   listContent: {
-    padding: 14,
+    padding: space.lg,
     paddingBottom: 40,
     gap: 10,
   },
   loader: {
     marginTop: 28,
   },
-  emptyBox: {
-    alignItems: 'center',
-    padding: 24,
-    gap: 12,
-  },
-  emptyText: {
-    color: '#6B7280',
-    fontSize: 13,
-    textAlign: 'center',
-  },
-  settingsBtn: {
-    backgroundColor: '#1E293B',
-    borderColor: '#334155',
-    borderWidth: 1,
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-  },
-  settingsBtnText: {
-    color: '#93C5FD',
-    fontSize: 13,
-    fontWeight: '600',
-  },
   card: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.md,
+    padding: 13,
     gap: 6,
   },
   cardTop: {
@@ -321,21 +285,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   scoreBadge: {
-    color: '#93C5FD',
+    color: colors.accent,
     fontSize: 10,
     fontWeight: '700',
   },
   dateText: {
-    color: '#6B7280',
+    color: colors.textMuted,
     fontSize: 11,
   },
   titleText: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 14,
     fontWeight: '700',
   },
   summaryText: {
-    color: '#D1D5DB',
+    color: colors.textSecondary,
     fontSize: 13,
     lineHeight: 18,
   },
@@ -352,19 +316,19 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   tagPill: {
-    color: '#9CA3AF',
+    color: colors.textMuted,
     fontSize: 11,
   },
   openBtn: {
-    backgroundColor: '#172033',
-    borderColor: '#2B3B5E',
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 10,
+    borderRadius: radius.pill,
+    paddingHorizontal: 11,
     paddingVertical: 5,
   },
   openText: {
-    color: '#93C5FD',
+    color: colors.text,
     fontSize: 11,
     fontWeight: '600',
   },

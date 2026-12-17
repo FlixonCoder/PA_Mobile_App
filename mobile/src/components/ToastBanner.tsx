@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useUIStore } from '@/store/ui';
+import { colors, radius } from '@/theme/tokens';
 
 export function ToastBanner() {
   const toast = useUIStore((s) => s.toast);
@@ -52,10 +53,10 @@ const styles = StyleSheet.create({
   banner: {
     width: '100%',
     maxWidth: 520,
-    backgroundColor: '#1E293B',
-    borderColor: '#334155',
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: radius.md,
     paddingHorizontal: 14,
     paddingVertical: 12,
     flexDirection: 'row',
@@ -63,25 +64,25 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 12,
     shadowColor: '#000',
-    shadowOpacity: 0.35,
-    shadowRadius: 8,
+    shadowOpacity: 0.4,
+    shadowRadius: 10,
     elevation: 6,
   },
   message: {
     flex: 1,
-    color: '#F1F5F9',
+    color: colors.text,
     fontSize: 13,
     fontWeight: '500',
   },
   undoBtn: {
-    backgroundColor: '#60A5FA',
-    borderRadius: 8,
+    backgroundColor: colors.ctaBg,
+    borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
   undoText: {
-    color: '#0B0D12',
-    fontSize: 13,
+    color: colors.ctaText,
+    fontSize: 12,
     fontWeight: '700',
   },
 });

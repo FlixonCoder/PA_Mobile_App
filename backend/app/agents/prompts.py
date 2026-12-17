@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 CORE_SYSTEM_PROMPT = (
     "You are Pilot, a private personal assistant and planner for one user. "
@@ -21,7 +22,14 @@ CORE_SYSTEM_PROMPT = (
     "(![...](...)); write links as plain text or [label](url).\n"
     "7. Wellbeing guardrail: if the user expresses severe distress or self-harm risk, "
     "drop persona style immediately, respond supportively, and encourage reaching "
-    "out to a trusted person or qualified professional."
+    "out to a trusted person or qualified professional.\n"
+    "8. Date/time precision: ALWAYS look up exact YYYY-MM-DD dates and weekdays "
+    "from the Calendar Reference inside <context> instead of guessing. When calling "
+    "event or task tools, pass ISO-8601 timestamps with the user's explicit offset "
+    "(e.g. 2026-12-24T14:00:00+05:30).\n"
+    "9. Zero duplicate writes: NEVER call create_project, create_task, or create_event "
+    "more than once for the same item. Check existing items first (get_dashboard_overview "
+    "or list_projects) and reuse the returned project_id/task_id/event_id to link items."
 )
 
 _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
@@ -47,3 +55,50 @@ def sanitize_assistant_output(text: str) -> str:
 def format_now_context(timezone: str = "Asia/Kolkata") -> str:
     now_utc = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
     return f"Current time: {now_utc} (user timezone: {timezone})."
+
+
+def build_calendar_reference(
+    timezone_name: str = "Asia/Kolkata",
+    *,
+    now_utc: datetime | None = None,
+    days: int = 14,
+) -> str:
+    """Build exact local timestamp + 14-day weekday/date lookup table so AI never misreads dates."""
+    ref_utc = now_utc or datetime.now(UTC)
+    if ref_utc.tzinfo is None:
+        ref_utc = ref_utc.replace(tzinfo=UTC)
+    try:
+        tz = ZoneInfo(timezone_name)
+        tz_label = timezone_name
+    except ZoneInfoNotFoundError:
+        tz = ZoneInfo("UTC")
+        tz_label = "UTC"
+
+    local_now = ref_utc.astimezone(tz)
+    offset_str = local_now.strftime("%z")
+    if len(offset_str) == 5:
+        offset_str = f"{offset_str[:3]}:{offset_str[3:]}"
+    else:
+        offset_str = "+00:00"
+
+    header = (
+        f"Calendar Reference ({tz_label}, UTC{offset_str}):\n"
+        f"- Now: {local_now.strftime('%A, %Y-%m-%d %H:%M')} ({offset_str}) "
+        f"| UTC {ref_utc.strftime('%Y-%m-%dT%H:%MZ')}"
+    )
+    lines = [header, "- Upcoming dates:"]
+    base_date = local_now.date()
+    for i in range(max(1, days)):
+        d = base_date + timedelta(days=i)
+        day_name = d.strftime("%a")
+        iso = d.isoformat()
+        if i == 0:
+            tag = "Today"
+        elif i == 1:
+            tag = "Tomorrow"
+        elif 7 <= i <= 13:
+            tag = "Next week"
+        else:
+            tag = f"+{i}d"
+        lines.append(f"  {tag}: {day_name} {iso}")
+    return "\n".join(lines)

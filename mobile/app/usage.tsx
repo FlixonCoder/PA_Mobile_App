@@ -1,10 +1,7 @@
-import { useRouter } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Pressable,
   RefreshControl,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,9 +10,11 @@ import {
 
 import { fetchUsage, UsageSummary } from '@/api/chat';
 import { supabase } from '@/api/supabase';
+import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { ScreenShell } from '@/components/ui/ScreenShell';
+import { colors, radius, space } from '@/theme/tokens';
 
 export default function UsageScreen() {
-  const router = useRouter();
   const [usage, setUsage] = useState<UsageSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -44,22 +43,20 @@ export default function UsageScreen() {
   }, [load]);
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.navBar}>
-        <Pressable onPress={() => router.back()}>
-          <Text style={styles.backText}>← More</Text>
-        </Pressable>
-        <Text style={styles.navTitle}>LLM Usage</Text>
-        <View style={styles.spacer} />
-      </View>
+    <ScreenShell>
+      <ScreenHeader title="Model Usage" subtitle="Daily quota & Groq pool" showBack />
 
       <ScrollView
         contentContainerStyle={styles.content}
         refreshControl={
-          <RefreshControl refreshing={loading} onRefresh={() => void load()} />
+          <RefreshControl
+            refreshing={loading}
+            onRefresh={() => void load()}
+            tintColor={colors.accent}
+          />
         }
       >
-        {loading && !usage ? <ActivityIndicator color="#60A5FA" /> : null}
+        {loading && !usage ? <ActivityIndicator color={colors.accent} /> : null}
         {errorMsg ? (
           <View style={styles.errorCard}>
             <Text style={styles.errorText}>{errorMsg}</Text>
@@ -141,62 +138,37 @@ export default function UsageScreen() {
           </>
         ) : null}
       </ScrollView>
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0B0D12',
-  },
-  navBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
-  },
-  backText: {
-    color: '#93C5FD',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  navTitle: {
-    color: '#F3F4F6',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  spacer: {
-    width: 56,
-  },
   content: {
-    padding: 16,
+    padding: space.lg,
+    paddingBottom: 40,
     gap: 14,
   },
   card: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 16,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.lg,
+    padding: space.lg,
     gap: 8,
   },
   sectionTitle: {
-    color: '#9CA3AF',
-    fontSize: 12,
+    color: colors.textMuted,
+    fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.8,
   },
   statLine: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 14,
   },
   muted: {
-    color: '#6B7280',
+    color: colors.textMuted,
     fontSize: 13,
   },
   row: {
@@ -205,17 +177,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   rowKey: {
-    color: '#93C5FD',
+    color: colors.accent,
     fontSize: 13,
     fontWeight: '700',
   },
   rowVal: {
-    color: '#D1D5DB',
+    color: colors.textSecondary,
     fontSize: 12,
   },
   keyBox: {
-    borderTopWidth: 1,
-    borderTopColor: '#1F2636',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
     paddingTop: 8,
     gap: 4,
   },
@@ -227,37 +199,37 @@ const styles = StyleSheet.create({
     borderRadius: 6,
   },
   badgeOk: {
-    backgroundColor: '#064E3B',
-    color: '#6EE7B7',
+    backgroundColor: colors.successSoft,
+    color: colors.success,
   },
   badgeBad: {
-    backgroundColor: '#7F1D1D',
-    color: '#FCA5A5',
+    backgroundColor: colors.dangerSoft,
+    color: colors.danger,
   },
   modelLine: {
-    color: '#9CA3AF',
+    color: colors.textMuted,
     fontSize: 11,
   },
   warnCard: {
-    backgroundColor: '#2E1E0F',
-    borderColor: '#B45309',
+    backgroundColor: colors.warningSoft,
+    borderColor: colors.accentBorder,
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: radius.md,
     padding: 12,
   },
   warnText: {
-    color: '#FDE68A',
+    color: colors.warning,
     fontSize: 13,
   },
   errorCard: {
-    backgroundColor: '#2D1619',
-    borderColor: '#7F1D1D',
+    backgroundColor: colors.dangerSoft,
+    borderColor: colors.dangerBorder,
     borderWidth: 1,
-    borderRadius: 12,
+    borderRadius: radius.md,
     padding: 12,
   },
   errorText: {
-    color: '#FCA5A5',
+    color: colors.danger,
     fontSize: 13,
   },
 });

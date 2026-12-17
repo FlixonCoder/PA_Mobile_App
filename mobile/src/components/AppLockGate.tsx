@@ -2,7 +2,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import {
   AppState,
-  AppStateStatus,
   Pressable,
   StyleSheet,
   Text,
@@ -17,6 +16,7 @@ import {
   verifyAppLockPin,
 } from '@/lib/lock';
 import { useUIStore } from '@/store/ui';
+import { colors, radius } from '@/theme/tokens';
 
 interface AppLockGateProps {
   enabledForSession: boolean;
@@ -168,37 +168,37 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     left: 0,
-    backgroundColor: '#0B0D12',
+    backgroundColor: colors.bg,
     zIndex: 999,
     justifyContent: 'center',
     padding: 24,
   },
   card: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 16,
+    borderRadius: radius.lg,
     padding: 24,
     gap: 12,
   },
   brand: {
-    color: '#60A5FA',
+    color: colors.accent,
     fontSize: 12,
     fontWeight: '700',
     letterSpacing: 1.8,
   },
   title: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 22,
     fontWeight: '700',
   },
   subtitle: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 13,
     lineHeight: 19,
   },
   errorText: {
-    color: '#FCA5A5',
+    color: colors.danger,
     fontSize: 13,
   },
   pinBox: {
@@ -206,37 +206,37 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   pinInput: {
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 10,
-    color: '#F9FAFB',
+    borderRadius: radius.md,
+    color: colors.text,
     fontSize: 22,
     letterSpacing: 10,
     textAlign: 'center',
     paddingVertical: 12,
   },
   primaryBtn: {
-    backgroundColor: '#60A5FA',
-    borderRadius: 10,
+    backgroundColor: colors.ctaBg,
+    borderRadius: radius.pill,
     paddingVertical: 13,
     alignItems: 'center',
   },
   primaryBtnText: {
-    color: '#0B0D12',
+    color: colors.ctaText,
     fontSize: 14,
     fontWeight: '700',
   },
   secondaryBtn: {
-    backgroundColor: '#1E293B',
-    borderColor: '#334155',
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: radius.pill,
     paddingVertical: 13,
     alignItems: 'center',
   },
   secondaryBtnText: {
-    color: '#93C5FD',
+    color: colors.text,
     fontSize: 14,
     fontWeight: '600',
   },

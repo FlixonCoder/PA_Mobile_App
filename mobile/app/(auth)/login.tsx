@@ -12,6 +12,8 @@ import {
 
 import { isSupabaseConfigured, supabase } from '@/api/supabase';
 
+import { colors, radius, space } from '@/theme/tokens';
+
 export default function LoginScreen() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -49,13 +51,13 @@ export default function LoginScreen() {
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior="padding"
     >
       <View style={styles.card}>
         <Text style={styles.brand}>PILOT</Text>
         <Text style={styles.title}>Sign in</Text>
         <Text style={styles.subtitle}>
-          Private assistant and planner. Public registration is disabled.
+          Private assistant and workspace. Public registration is disabled.
         </Text>
 
         {!isSupabaseConfigured ? (
@@ -81,7 +83,7 @@ export default function LoginScreen() {
           autoCorrect={false}
           keyboardType="email-address"
           placeholder="you@example.com"
-          placeholderTextColor="#6B7280"
+          placeholderTextColor={colors.textMuted}
           editable={!submitting}
         />
 
@@ -92,7 +94,7 @@ export default function LoginScreen() {
           onChangeText={setPassword}
           secureTextEntry
           placeholder="Password"
-          placeholderTextColor="#6B7280"
+          placeholderTextColor={colors.textMuted}
           editable={!submitting}
           onSubmitEditing={handleSignIn}
         />
@@ -106,7 +108,7 @@ export default function LoginScreen() {
           disabled={submitting}
         >
           {submitting ? (
-            <ActivityIndicator color="#0B0D12" />
+            <ActivityIndicator color={colors.ctaText} />
           ) : (
             <Text style={styles.buttonText}>Continue</Text>
           )}
@@ -119,81 +121,82 @@ export default function LoginScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#0B0D12',
+    backgroundColor: colors.bg,
     justifyContent: 'center',
-    padding: 24,
+    padding: space.xl,
   },
   card: {
-    backgroundColor: '#131722',
-    borderRadius: 16,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
     borderWidth: 1,
-    borderColor: '#1F2636',
-    padding: 24,
+    borderColor: colors.borderStrong,
+    padding: space.xl,
   },
   brand: {
-    color: '#60A5FA',
+    color: colors.accent,
     fontSize: 12,
     fontWeight: '700',
     letterSpacing: 2,
-    marginBottom: 8,
+    marginBottom: space.sm,
   },
   title: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 26,
     fontWeight: '700',
+    letterSpacing: -0.4,
   },
   subtitle: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 14,
     marginTop: 6,
     marginBottom: 20,
     lineHeight: 20,
   },
   notice: {
-    backgroundColor: '#1E293B',
-    borderColor: '#334155',
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: radius.md,
     padding: 12,
     marginBottom: 16,
   },
   noticeText: {
-    color: '#CBD5E1',
+    color: colors.textSecondary,
     fontSize: 13,
     lineHeight: 18,
   },
   errorBox: {
-    backgroundColor: '#2D1619',
-    borderColor: '#7F1D1D',
+    backgroundColor: colors.dangerSoft,
+    borderColor: colors.dangerBorder,
     borderWidth: 1,
-    borderRadius: 10,
+    borderRadius: radius.md,
     padding: 12,
     marginBottom: 16,
   },
   errorText: {
-    color: '#FCA5A5',
+    color: colors.danger,
     fontSize: 13,
   },
   label: {
-    color: '#D1D5DB',
-    fontSize: 13,
+    color: colors.textSecondary,
+    fontSize: 12,
     fontWeight: '600',
     marginBottom: 6,
   },
   input: {
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 10,
-    color: '#F9FAFB',
+    borderRadius: radius.md,
+    color: colors.text,
     fontSize: 15,
     paddingHorizontal: 14,
     paddingVertical: 12,
     marginBottom: 16,
   },
   button: {
-    backgroundColor: '#60A5FA',
-    borderRadius: 10,
+    backgroundColor: colors.ctaBg,
+    borderRadius: radius.pill,
     paddingVertical: 14,
     alignItems: 'center',
     marginTop: 4,
@@ -202,7 +205,7 @@ const styles = StyleSheet.create({
     opacity: 0.85,
   },
   buttonText: {
-    color: '#0B0D12',
+    color: colors.ctaText,
     fontSize: 15,
     fontWeight: '700',
   },

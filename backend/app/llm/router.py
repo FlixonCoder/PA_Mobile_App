@@ -37,6 +37,12 @@ _PERSONA_OVERRIDE_RE = re.compile(
 )
 _SLASH_RE = re.compile(r"^/([a-z]+)(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
 _THINK_HARD_RE = re.compile(r"\bthink\s+hard\b", re.IGNORECASE)
+_DASHBOARD_KEYWORD_RE = re.compile(
+    r"\b(projects?|tasks?|todos?|to-?do|meetings?|calendars?|schedules?|events?|"
+    r"dashboards?|settings?|timezones?|quiet\s+hours?|memory|facts?|news|mails?|emails?|"
+    r"reminders?|notes?|briefings?|deadlines?|commitments?|link)\b",
+    re.IGNORECASE,
+)
 
 _CLASSIFIER_SYSTEM = (
     "Classify the user message into compact JSON with keys: "
@@ -44,7 +50,8 @@ _CLASSIFIER_SYSTEM = (
     'news|web_search|advice_reflect|other", '
     '"complexity": "low|med|high", "needs_retrieval": boolean, '
     '"toolset": "none|planner|info|all", "followup": boolean}. '
-    "Return JSON only."
+    'Use toolset "all" whenever the user mentions projects, tasks, calendar, '
+    'meetings, dashboard data, settings, mail, news, or memory. Return JSON only.'
 )
 
 
@@ -215,6 +222,10 @@ class MessageRouter:
             persona=effective_persona,
             toolset=toolset,
         )
+        if toolset == "none" and _DASHBOARD_KEYWORD_RE.search(cleaned):
+            toolset = "all"
+            if tier == "fast":
+                tier = "mid"
         if tier == "fast":
             effort = "low"
 

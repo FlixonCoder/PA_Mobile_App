@@ -148,8 +148,8 @@ def _build_client() -> tuple[TestClient, AccountFakeDB, str, str, str]:
     fake_db = AccountFakeDB()
     fake_db.tables["profiles"].extend(
         [
-            {"id": user_a, "display_name": "Alice", "settings": {"news_topics": ["AI"]}},
-            {"id": user_b, "display_name": "Bob", "settings": {"news_topics": ["Finance"]}},
+            {"user_id": user_a, "display_name": "Alice", "settings": {"news_topics": ["AI"]}},
+            {"user_id": user_b, "display_name": "Bob", "settings": {"news_topics": ["Finance"]}},
         ]
     )
     fake_db.tables["tasks"].extend(
@@ -218,7 +218,7 @@ def test_delete_all_user_data_requires_exact_confirmation_and_preserves_other_us
     assert [f for f in fake_db.tables["memory_facts"] if f["user_id"] == user_a] == []
     assert [g for g in fake_db.tables["gmail_accounts"] if g["user_id"] == user_a] == []
     assert [t for t in fake_db.tables["tasks"] if t["user_id"] == user_b] != []
-    profile_a = next(p for p in fake_db.tables["profiles"] if p["id"] == user_a)
+    profile_a = next(p for p in fake_db.tables["profiles"] if p["user_id"] == user_a)
     assert profile_a["display_name"] is None
     assert profile_a["settings"] == {}
 

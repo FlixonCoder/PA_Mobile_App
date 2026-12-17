@@ -1,10 +1,10 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Linking,
   Pressable,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
@@ -12,6 +12,8 @@ import {
   View,
 } from 'react-native';
 
+import { useEvents } from '@/api/queries/events';
+import { useTimezone } from '@/api/queries/profile';
 import {
   useProject,
   useProjectBlocks,
@@ -24,7 +26,11 @@ import {
   useUpdateTask,
 } from '@/api/queries/tasks';
 import { BlockEditor } from '@/components/BlockEditor/BlockEditor';
+import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { ScreenShell } from '@/components/ui/ScreenShell';
 import { TaskDetailModal } from '@/features/tasks/TaskDetailModal';
+import { formatDateTime } from '@/lib/dates';
+import { colors, radius, space } from '@/theme/tokens';
 import type { Priority, ProjectStatus, Task } from '@/types/db';
 
 const STATUSES: { value: ProjectStatus; label: string }[] = [
@@ -40,16 +46,17 @@ export default function ProjectDetailScreen() {
   const projectId = typeof id === 'string' ? id : '';
   const router = useRouter();
 
+  const timezone = useTimezone();
   const { data: project, isLoading: projLoading } = useProject(projectId);
   const { data: blocks = [], isLoading: blocksLoading } = useProjectBlocks(projectId);
   const { data: allTasks = [] } = useTasks();
+  const { data: allEvents = [] } = useEvents();
   const updateProject = useUpdateProject();
   const createTask = useCreateTask();
   const completeTask = useCompleteTask();
   const updateTask = useUpdateTask();
 
   const [title, setTitle] = useState('');
-  const [icon, setIcon] = useState('📌');
   const [tagsText, setTagsText] = useState('');
   const [startDate, setStartDate] = useState('');
   const [dueDate, setDueDate] = useState('');
@@ -66,7 +73,6 @@ export default function ProjectDetailScreen() {
   useEffect(() => {
     if (!project) return;
     setTitle(project.title);
-    setIcon(project.icon ?? '📌');
     setTagsText(project.tags.join(', '));
     setStartDate(project.start_date ?? '');
     setDueDate(project.due_date ?? '');
@@ -75,6 +81,10 @@ export default function ProjectDetailScreen() {
   const linkedTasks = useMemo(
     () => allTasks.filter((t) => t.project_id === projectId),
     [allTasks, projectId],
+  );
+  const linkedEvents = useMemo(
+    () => allEvents.filter((e) => e.project_id === projectId),
+    [allEvents, projectId],
   );
   const doneCount = linkedTasks.filter((t) => t.status === 'done').length;
   const pct = linkedTasks.length > 0 ? Math.round((doneCount / linkedTasks.length) * 100) : 0;
@@ -115,55 +125,51 @@ export default function ProjectDetailScreen() {
 
   if (projLoading || blocksLoading) {
     return (
-      <SafeAreaView style={styles.loading}>
-        <ActivityIndicator size="large" color="#60A5FA" />
-      </SafeAreaView>
+      <ScreenShell>
+        <View style={styles.loading}>
+          <ActivityIndicator size="large" color={colors.accent} />
+        </View>
+      </ScreenShell>
     );
   }
 
   if (!project) {
     return (
-      <SafeAreaView style={styles.loading}>
-        <Text style={styles.notFound}>Project not found.</Text>
-        <Pressable onPress={() => router.back()}>
-          <Text style={styles.backText}>Go back</Text>
-        </Pressable>
-      </SafeAreaView>
+      <ScreenShell>
+        <ScreenHeader title="Project" showBack />
+        <View style={styles.loading}>
+          <Text style={styles.notFound}>Project not found.</Text>
+        </View>
+      </ScreenShell>
     );
   }
 
   return (
-    <SafeAreaView style={styles.container}>
-      {/* Top nav bar */}
-      <View style={styles.navBar}>
-        <Pressable onPress={() => router.back()}>
-          <Text style={styles.backText}>← Projects</Text>
-        </Pressable>
-        <Text style={styles.saveBadge}>
-          {saveStatus === 'saving' ? 'Saving...' : saveStatus === 'saved' ? 'Saved' : ''}
-        </Text>
-      </View>
+    <ScreenShell>
+      <ScreenHeader
+        title={project.title}
+        subtitle={
+          saveStatus === 'saving'
+            ? 'Saving...'
+            : saveStatus === 'saved'
+              ? 'Saved'
+              : `${doneCount}/${linkedTasks.length} tasks`
+        }
+        showBack
+      />
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* Emoji + Title */}
+      <ScrollView contentContainerStyle={styles.scrollContent} keyboardShouldPersistTaps="handled">
+        {/* Title & folder badge */}
         <View style={styles.titleRow}>
-          <TextInput
-            style={styles.iconInput}
-            value={icon}
-            onChangeText={setIcon}
-            maxLength={4}
-            onBlur={() => {
-              if (icon !== (project.icon ?? '')) {
-                void saveHeaderPatch({ id: project.id, icon: icon.trim() || null });
-              }
-            }}
-          />
+          <View style={styles.folderBadge}>
+            <Ionicons name="folder-outline" size={20} color={colors.accent} />
+          </View>
           <TextInput
             style={styles.titleInput}
             value={title}
             onChangeText={setTitle}
             placeholder="Untitled project"
-            placeholderTextColor="#6B7280"
+            placeholderTextColor={colors.textMuted}
             onBlur={() => {
               if (title.trim() && title.trim() !== project.title) {
                 void saveHeaderPatch({ id: project.id, title: title.trim() });
@@ -429,6 +435,27 @@ export default function ProjectDetailScreen() {
           </View>
         </View>
 
+        {/* Linked events (meetings) */}
+        {linkedEvents.length > 0 ? (
+          <View style={styles.tasksCard}>
+            <Text style={styles.sectionHeading}>
+              Linked Events ({linkedEvents.length})
+            </Text>
+            {linkedEvents.map((ev) => (
+              <View key={ev.id} style={styles.eventRow}>
+                <Ionicons name="calendar-outline" size={15} color={colors.accent} />
+                <View style={styles.taskTitleWrap}>
+                  <Text style={styles.taskTitle}>{ev.title}</Text>
+                  <Text style={styles.eventMeta}>
+                    {formatDateTime(ev.start_at, ev.all_day, timezone)}
+                    {ev.location ? ` · ${ev.location}` : ''}
+                  </Text>
+                </View>
+              </View>
+            ))}
+          </View>
+        ) : null}
+
         {/* Notion-style block body */}
         <Text style={[styles.sectionHeading, styles.blocksHeading]}>Notes & Blocks</Text>
         <BlockEditor
@@ -444,46 +471,24 @@ export default function ProjectDetailScreen() {
         defaultProjectId={project.id}
         onClose={() => setTaskModalVisible(false)}
       />
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0B0D12',
-  },
   loading: {
     flex: 1,
-    backgroundColor: '#0B0D12',
+    backgroundColor: colors.bg,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 12,
   },
   notFound: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 16,
   },
-  navBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
-  },
-  backText: {
-    color: '#93C5FD',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  saveBadge: {
-    color: '#9CA3AF',
-    fontSize: 12,
-  },
   scrollContent: {
-    padding: 16,
+    padding: space.lg,
     paddingBottom: 90,
     gap: 14,
   },
@@ -492,22 +497,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  iconInput: {
-    width: 46,
-    height: 46,
-    borderRadius: 10,
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
+  folderBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.md,
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accentBorder,
     borderWidth: 1,
-    color: '#F9FAFB',
-    fontSize: 22,
-    textAlign: 'center',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   titleInput: {
     flex: 1,
-    color: '#F9FAFB',
+    color: colors.text,
     fontSize: 22,
-    fontWeight: '800',
+    fontWeight: '700',
+    letterSpacing: -0.35,
   },
   sectionToggle: {
     flexDirection: 'row',
@@ -515,27 +520,27 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   sectionHeading: {
-    color: '#9CA3AF',
-    fontSize: 12,
+    color: colors.textMuted,
+    fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.8,
   },
   toggleLink: {
-    color: '#60A5FA',
+    color: colors.accent,
     fontSize: 12,
     fontWeight: '600',
   },
   propsCard: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
-    borderWidth: 1,
-    borderRadius: 14,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.lg,
     padding: 14,
     gap: 10,
   },
   propLabel: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },
@@ -545,24 +550,24 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   pill: {
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: radius.pill,
     paddingHorizontal: 11,
     paddingVertical: 5,
   },
   pillActive: {
-    backgroundColor: '#1E3A8A',
-    borderColor: '#60A5FA',
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accentBorder,
   },
   pillText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },
   pillTextActive: {
-    color: '#DBEAFE',
+    color: colors.accent,
   },
   twoCol: {
     flexDirection: 'row',
@@ -574,11 +579,11 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   propInput: {
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 8,
-    color: '#F3F4F6',
+    borderRadius: radius.sm,
+    color: colors.text,
     fontSize: 13,
     paddingHorizontal: 10,
     paddingVertical: 8,
@@ -592,44 +597,44 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   linkText: {
-    color: '#93C5FD',
+    color: colors.accent,
     fontSize: 13,
   },
   removeText: {
-    color: '#9CA3AF',
+    color: colors.textMuted,
     fontSize: 13,
     paddingHorizontal: 8,
   },
   smallBtn: {
-    backgroundColor: '#1E293B',
-    borderColor: '#334155',
+    backgroundColor: colors.surfaceElevated,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 8,
+    borderRadius: radius.sm,
     paddingHorizontal: 12,
     paddingVertical: 9,
   },
   smallBtnText: {
-    color: '#93C5FD',
+    color: colors.text,
     fontSize: 13,
     fontWeight: '600',
   },
   archiveBtn: {
     marginTop: 4,
-    paddingVertical: 8,
+    paddingVertical: 9,
     alignItems: 'center',
-    borderRadius: 8,
-    backgroundColor: '#0F131C',
+    borderRadius: radius.sm,
+    backgroundColor: colors.bgSubtle,
   },
   archiveText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     fontWeight: '600',
   },
   tasksCard: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
-    borderWidth: 1,
-    borderRadius: 14,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.lg,
     padding: 14,
     gap: 10,
   },
@@ -639,14 +644,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   progressTrack: {
-    height: 6,
+    height: 5,
     borderRadius: 3,
-    backgroundColor: '#1F2636',
+    backgroundColor: colors.surfaceElevated,
     overflow: 'hidden',
   },
   progressFill: {
     height: '100%',
-    backgroundColor: '#34D399',
+    backgroundColor: colors.accent,
   },
   taskRow: {
     flexDirection: 'row',
@@ -654,21 +659,32 @@ const styles = StyleSheet.create({
     gap: 10,
     paddingVertical: 4,
   },
+  eventRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingVertical: 4,
+  },
+  eventMeta: {
+    color: colors.textSecondary,
+    fontSize: 12,
+    marginTop: 1,
+  },
   taskCheck: {
     width: 20,
     height: 20,
-    borderRadius: 6,
+    borderRadius: radius.pill,
     borderWidth: 1.5,
-    borderColor: '#60A5FA',
+    borderColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
   },
   taskCheckDone: {
-    backgroundColor: '#34D399',
-    borderColor: '#34D399',
+    backgroundColor: colors.success,
+    borderColor: colors.success,
   },
   checkGlyph: {
-    color: '#0B0D12',
+    color: colors.ctaText,
     fontSize: 12,
     fontWeight: '800',
   },
@@ -676,11 +692,11 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   taskTitle: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 14,
   },
   taskTitleDone: {
-    color: '#6B7280',
+    color: colors.textMuted,
     textDecorationLine: 'line-through',
   },
   quickTaskRow: {
@@ -689,11 +705,11 @@ const styles = StyleSheet.create({
   },
   quickTaskInput: {
     flex: 1,
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 8,
-    color: '#F3F4F6',
+    borderRadius: radius.sm,
+    color: colors.text,
     fontSize: 13,
     paddingHorizontal: 10,
     paddingVertical: 8,
@@ -702,23 +718,23 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   aiCard: {
-    backgroundColor: '#131722',
-    borderColor: '#2B3B5E',
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: radius.lg,
     padding: 14,
     gap: 10,
   },
   aiPill: {
-    backgroundColor: '#172033',
-    borderColor: '#2B3B5E',
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accentBorder,
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 6,
   },
   aiPillText: {
-    color: '#93C5FD',
+    color: colors.accent,
     fontSize: 12,
     fontWeight: '600',
   },

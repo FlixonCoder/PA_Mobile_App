@@ -15,19 +15,21 @@ async def list_tasks(
     *,
     status: str | None = None,
     project_id: str | None = None,
-    limit: int = 10,
+    include_deleted: bool = False,
+    limit: int = 25,
 ) -> list[dict[str, Any]]:
     params: dict[str, str] = {
         "user_id": f"eq.{user_id}",
-        "deleted_at": "is.null",
         "order": "priority.asc,due_at.asc.nullslast",
-        "limit": str(min(10, max(1, limit))),
+        "limit": str(min(50, max(1, limit))),
         "select": (
             "id,title,kind,direction,counterparty,status,priority,"
             "due_at,due_is_date_only,scheduled_start,scheduled_end,"
-            "notes,project_id,tags,recurrence,remind_offsets"
+            "notes,project_id,tags,recurrence,remind_offsets,deleted_at"
         ),
     }
+    if not include_deleted:
+        params["deleted_at"] = "is.null"
     if status:
         params["status"] = f"eq.{status}"
     if project_id:
@@ -72,18 +74,21 @@ async def list_events(
     *,
     start_after: str | None = None,
     start_before: str | None = None,
-    limit: int = 10,
+    project_id: str | None = None,
+    limit: int = 25,
 ) -> list[dict[str, Any]]:
     params: dict[str, str] = {
         "user_id": f"eq.{user_id}",
         "deleted_at": "is.null",
         "order": "start_at.asc",
-        "limit": str(min(10, max(1, limit))),
+        "limit": str(min(50, max(1, limit))),
         "select": (
             "id,title,description,start_at,end_at,all_day,"
             "location,project_id,recurrence,remind_offsets"
         ),
     }
+    if project_id:
+        params["project_id"] = f"eq.{project_id}"
     if start_after and start_before:
         params["and"] = f"(start_at.gte.{start_after},start_at.lte.{start_before})"
     elif start_after:
@@ -129,15 +134,17 @@ async def list_projects(
     db: SupabaseRestClient,
     *,
     status: str | None = None,
-    limit: int = 10,
+    include_archived: bool = False,
+    limit: int = 50,
 ) -> list[dict[str, Any]]:
     params: dict[str, str] = {
         "user_id": f"eq.{user_id}",
-        "archived": "eq.false",
         "order": "updated_at.desc",
-        "limit": str(min(10, max(1, limit))),
-        "select": "id,title,icon,status,priority,due_date,tags,last_activity_at",
+        "limit": str(min(50, max(1, limit))),
+        "select": "id,title,icon,status,priority,due_date,tags,archived,last_activity_at",
     }
+    if not include_archived:
+        params["archived"] = "eq.false"
     if status:
         params["status"] = f"eq.{status}"
     return await db.select("projects", params=params)
@@ -217,6 +224,32 @@ async def append_project_block(
         },
     )
     return rows[0]
+
+
+async def get_project_block(
+    user_id: UUID,
+    db: SupabaseRestClient,
+    block_id: str,
+) -> dict[str, Any] | None:
+    rows = await db.select(
+        "project_blocks",
+        params={"user_id": f"eq.{user_id}", "id": f"eq.{block_id}", "select": "*"},
+    )
+    return rows[0] if rows else None
+
+
+async def update_project_block(
+    user_id: UUID,
+    db: SupabaseRestClient,
+    block_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    rows = await db.update(
+        "project_blocks",
+        params={"user_id": f"eq.{user_id}", "id": f"eq.{block_id}"},
+        payload=payload,
+    )
+    return rows[0] if rows else None
 
 
 async def delete_project_block(

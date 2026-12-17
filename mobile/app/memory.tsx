@@ -1,12 +1,11 @@
+import { Ionicons } from '@expo/vector-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRouter } from 'expo-router';
 import { useMemo, useState } from 'react';
 import {
   FlatList,
   Modal,
   Pressable,
   RefreshControl,
-  SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
@@ -15,7 +14,11 @@ import {
 } from 'react-native';
 
 import { supabase } from '@/api/supabase';
+import { EmptyState } from '@/components/ui/EmptyState';
+import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { ScreenShell } from '@/components/ui/ScreenShell';
 import { useUIStore } from '@/store/ui';
+import { colors, radius, space } from '@/theme/tokens';
 import type { MemoryCategory, MemoryFact } from '@/types/db';
 
 const MEMORY_FACTS_KEY = ['memory_facts'] as const;
@@ -33,7 +36,6 @@ const CATEGORIES: ('all' | MemoryCategory)[] = [
 ];
 
 export default function MemoryScreen() {
-  const router = useRouter();
   const queryClient = useQueryClient();
   const showToast = useUIStore((s) => s.showToast);
 
@@ -98,23 +100,20 @@ export default function MemoryScreen() {
   }, [facts, search, catFilter]);
 
   return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.navBar}>
-        <Pressable onPress={() => router.back()}>
-          <Text style={styles.backText}>← More</Text>
-        </Pressable>
-        <Text style={styles.navTitle}>Memory Facts</Text>
-        <View style={styles.spacer} />
-      </View>
+    <ScreenShell>
+      <ScreenHeader title="Memory Facts" subtitle={`${facts.length} active`} showBack />
 
       <View style={styles.topBox}>
-        <TextInput
-          style={styles.searchInput}
-          value={search}
-          onChangeText={setSearch}
-          placeholder="Search remembered facts..."
-          placeholderTextColor="#6B7280"
-        />
+        <View style={styles.searchWrap}>
+          <Ionicons name="search-outline" size={15} color={colors.textMuted} />
+          <TextInput
+            style={styles.searchInput}
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Search remembered facts..."
+            placeholderTextColor={colors.textMuted}
+          />
+        </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.horiz}>
           {CATEGORIES.map((cat) => (
             <Pressable
@@ -134,13 +133,19 @@ export default function MemoryScreen() {
         data={filtered}
         keyExtractor={(item) => item.id}
         refreshControl={
-          <RefreshControl refreshing={isLoading} onRefresh={() => void refetch()} />
+          <RefreshControl
+            refreshing={isLoading}
+            onRefresh={() => void refetch()}
+            tintColor={colors.accent}
+          />
         }
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
-          <Text style={styles.emptyText}>
-            No stored facts yet. Say `/remember ...` in chat or continue chatting naturally.
-          </Text>
+          <EmptyState
+            icon="bulb-outline"
+            title="No stored facts yet"
+            description="Say /remember ... in chat or talk naturally — durable facts appear here."
+          />
         }
         renderItem={({ item }) => (
           <View style={styles.card}>
@@ -150,11 +155,17 @@ export default function MemoryScreen() {
               </Text>
               <View style={styles.actionsRow}>
                 <Pressable
+                  style={styles.pinBtn}
                   onPress={() =>
                     void updateFact.mutateAsync({ id: item.id, pinned: !item.pinned })
                   }
                 >
-                  <Text style={styles.pinText}>{item.pinned ? '📌 Pinned' : 'Pin'}</Text>
+                  <Ionicons
+                    name={item.pinned ? 'bookmark' : 'bookmark-outline'}
+                    size={13}
+                    color={colors.accent}
+                  />
+                  <Text style={styles.pinText}>{item.pinned ? 'Pinned' : 'Pin'}</Text>
                 </Pressable>
                 <Pressable
                   onPress={() => {
@@ -215,93 +226,67 @@ export default function MemoryScreen() {
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+    </ScreenShell>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#0B0D12',
-  },
-  navBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
-  },
-  backText: {
-    color: '#93C5FD',
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  navTitle: {
-    color: '#F3F4F6',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  spacer: {
-    width: 56,
-  },
   topBox: {
-    padding: 14,
-    gap: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1F2636',
+    padding: space.lg,
+    gap: space.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.border,
+  },
+  searchWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.sm,
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
+    borderWidth: 1,
+    borderRadius: radius.sm,
+    paddingHorizontal: 10,
   },
   searchInput: {
-    backgroundColor: '#131722',
-    borderColor: '#252E42',
-    borderWidth: 1,
-    borderRadius: 10,
-    color: '#F3F4F6',
+    flex: 1,
+    color: colors.text,
     fontSize: 14,
-    paddingHorizontal: 12,
     paddingVertical: 9,
   },
   horiz: {
     flexGrow: 0,
   },
   chip: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.border,
     borderWidth: 1,
-    borderRadius: 999,
+    borderRadius: radius.pill,
     paddingHorizontal: 12,
     paddingVertical: 6,
     marginRight: 6,
   },
   chipActive: {
-    backgroundColor: '#1E3A8A',
-    borderColor: '#60A5FA',
+    backgroundColor: colors.accentSoft,
+    borderColor: colors.accentBorder,
   },
   chipText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 12,
     textTransform: 'capitalize',
   },
   chipTextActive: {
-    color: '#DBEAFE',
+    color: colors.accent,
     fontWeight: '600',
   },
   listContent: {
-    padding: 14,
+    padding: space.lg,
     gap: 10,
   },
-  emptyText: {
-    color: '#6B7280',
-    fontSize: 13,
-    textAlign: 'center',
-    paddingVertical: 40,
-  },
   card: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
-    borderWidth: 1,
-    borderRadius: 12,
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: radius.md,
     padding: 14,
     gap: 6,
   },
@@ -311,64 +296,70 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   catBadge: {
-    color: '#60A5FA',
+    color: colors.accent,
     fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
   },
   actionsRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 12,
   },
+  pinBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
   pinText: {
-    color: '#FBBF24',
+    color: colors.accent,
     fontSize: 12,
     fontWeight: '600',
   },
   editText: {
-    color: '#93C5FD',
+    color: colors.text,
     fontSize: 12,
     fontWeight: '600',
   },
   delText: {
-    color: '#FCA5A5',
+    color: colors.danger,
     fontSize: 12,
     fontWeight: '600',
   },
   stmt: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 14,
     lineHeight: 20,
   },
   srcMeta: {
-    color: '#6B7280',
+    color: colors.textMuted,
     fontSize: 11,
   },
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.65)',
+    backgroundColor: 'rgba(0,0,0,0.72)',
     justifyContent: 'center',
     padding: 20,
   },
   modalCard: {
-    backgroundColor: '#131722',
-    borderColor: '#1F2636',
+    backgroundColor: colors.surface,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 14,
+    borderRadius: radius.lg,
     padding: 18,
     gap: 12,
   },
   modalTitle: {
-    color: '#F3F4F6',
+    color: colors.text,
     fontSize: 16,
     fontWeight: '700',
   },
   modalInput: {
-    backgroundColor: '#0B0D12',
-    borderColor: '#252E42',
+    backgroundColor: colors.bgSubtle,
+    borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 10,
-    color: '#F9FAFB',
+    borderRadius: radius.md,
+    color: colors.text,
     fontSize: 14,
     padding: 12,
     minHeight: 80,
@@ -381,17 +372,17 @@ const styles = StyleSheet.create({
     gap: 16,
   },
   cancelText: {
-    color: '#9CA3AF',
+    color: colors.textSecondary,
     fontSize: 14,
   },
   saveBtn: {
-    backgroundColor: '#60A5FA',
-    borderRadius: 8,
+    backgroundColor: colors.ctaBg,
+    borderRadius: radius.pill,
     paddingHorizontal: 16,
     paddingVertical: 9,
   },
   saveText: {
-    color: '#0B0D12',
+    color: colors.ctaText,
     fontSize: 14,
     fontWeight: '700',
   },
