@@ -1,0 +1,24 @@
+name: Pilot Scheduler Tick
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger backend scheduler tick
+        env:
+          PILOT_BACKEND_URL: ${{ secrets.PILOT_BACKEND_URL }}
+          TICK_SECRET: ${{ secrets.TICK_SECRET }}
+        run: |
+          if [ -z "$PILOT_BACKEND_URL" ] || [ -z "$TICK_SECRET" ]; then
+            echo "PILOT_BACKEND_URL or TICK_SECRET secret not configured yet; skipping."
+            exit 0
+          fi
+          curl --fail --silent --show-error -X POST \
+            -H "X-Tick-Secret: $TICK_SECRET" \
+            -H "Content-Length: 0" \
+            "${PILOT_BACKEND_URL%/}/internal/tick"

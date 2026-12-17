@@ -8,13 +8,30 @@ from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app import __version__
-from app.api.routers import auth_check, health
+from app.api.routers import (
+    account,
+    actions,
+    auth_check,
+    briefing,
+    chat,
+    gmail,
+    health,
+    internal,
+    memory,
+    news,
+    reminders,
+    search,
+    sync,
+    usage,
+)
 from app.config import Settings, get_settings
 from app.errors import APIError
 from app.logging_config import configure_logging, request_id_ctx, user_hash_ctx
+from app.state import AppServices
 
 logger = logging.getLogger(__name__)
 
@@ -24,14 +41,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     resolved_settings = settings or get_settings()
 
     @asynccontextmanager
-    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
         configure_logging(resolved_settings.log_level)
+        if getattr(fastapi_app.state, "services", None) is None:
+            fastapi_app.state.services = AppServices(resolved_settings)
+        fastapi_app.state.services.start_background_loop()
         logger.info(
             "Pilot backend started (env=%s, version=%s)",
             resolved_settings.env,
             __version__,
         )
         yield
+        services = getattr(fastapi_app.state, "services", None)
+        if isinstance(services, AppServices):
+            await services.close()
         logger.info("Pilot backend shutting down")
 
     app = FastAPI(
@@ -119,8 +142,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             content={"error": {"code": code, "message": message}},
         )
 
+    cors_origins = list(resolved_settings.allowed_cors_origins)
+    if resolved_settings.env == "dev":
+        for dev_origin in ("http://localhost:8081", "http://127.0.0.1:8081"):
+            if dev_origin not in cors_origins:
+                cors_origins.append(dev_origin)
+    if cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+        )
+
     app.include_router(health.router)
+    app.include_router(account.router)
     app.include_router(auth_check.router)
+    app.include_router(chat.router)
+    app.include_router(actions.router)
+    app.include_router(briefing.router)
+    app.include_router(gmail.router)
+    app.include_router(memory.router)
+    app.include_router(news.router)
+    app.include_router(reminders.router)
+    app.include_router(search.router)
+    app.include_router(sync.router)
+    app.include_router(usage.router)
+    app.include_router(internal.router)
     return app
 
 

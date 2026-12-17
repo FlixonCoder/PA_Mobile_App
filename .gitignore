@@ -20,11 +20,15 @@ mobile/.env.*
 !mobile/.env.example
 credentials.json
 **/credentials.json
+**/token.json
 *.keystore
 *.jks
 *.p8
 *.p12
+*.pem
+*.key
 google-services.json
+**/google-services.json
 
 # Node / Mobile
 node_modules/
@@ -35,8 +39,17 @@ mobile/web-build/
 mobile/android/
 mobile/ios/
 
-# OS / IDE
+# Caches, logs, DB & backups
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+backups/
+fastembed_cache/
+backend/.fastembed_cache/
+coverage/
+mobile/coverage/
+*.log
+*.sqlite
+*.sqlite3
+*.db

@@ -5,7 +5,7 @@ services:
     runtime: python
     rootDir: backend
     buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers
     healthCheckPath: /health
     autoDeploy: true
     envVars:
@@ -17,6 +17,16 @@ services:
         value: prod
       - key: LOG_LEVEL
         value: INFO
+      - key: TOKENIZERS_PARALLELISM
+        value: "false"
+      - key: HF_HUB_DISABLE_TELEMETRY
+        value: "1"
+      - key: FASTEMBED_CACHE_PATH
+        value: /tmp/fastembed_cache
+      - key: DAILY_USER_TOKEN_QUOTA
+        value: "80000"
+      - key: CORS_ORIGINS
+        value: ""
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY

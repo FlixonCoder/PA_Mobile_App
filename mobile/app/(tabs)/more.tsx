@@ -1,17 +1,26 @@
+import { useQueryClient } from '@tanstack/react-query';
+import { useRouter } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { fetchMe, isBackendConfigured, pingHealth } from '@/api/backend';
+import { BriefingKind, generateBriefing } from '@/api/briefing';
+import { CHAT_MESSAGES_KEY } from '@/api/queries/chat';
 import { supabase } from '@/api/supabase';
+import { clearPersistedQueryCache } from '@/lib/queryPersistence';
 import { useUIStore } from '@/store/ui';
 
 export default function MoreScreen() {
+  const router = useRouter();
+  const queryClient = useQueryClient();
   const [email, setEmail] = useState<string>('Unknown');
   const [probeResult, setProbeResult] = useState<string>('Not checked');
+  const [runningBrief, setRunningBrief] = useState<BriefingKind | null>(null);
   const setBackendStatus = useUIStore((s) => s.setBackendStatus);
+  const showToast = useUIStore((s) => s.showToast);
 
   useEffect(() => {
-    supabase.auth.getUser().then(({ data }) => {
+    void supabase.auth.getUser().then(({ data }) => {
       if (data.user?.email) {
         setEmail(data.user.email);
       }
@@ -44,11 +53,84 @@ export default function MoreScreen() {
   }
 
   async function handleSignOut() {
+    queryClient.clear();
+    await clearPersistedQueryCache();
     await supabase.auth.signOut();
+  }
+
+  async function handleGenerateBriefing(kind: BriefingKind) {
+    if (runningBrief) return;
+    setRunningBrief(kind);
+    try {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) {
+        showToast({ message: 'Not signed in' });
+        return;
+      }
+      await generateBriefing(token, kind, true);
+      void queryClient.invalidateQueries({ queryKey: CHAT_MESSAGES_KEY });
+      showToast({ message: `${kind} briefing posted to Chat` });
+      router.push('/(tabs)/chat');
+    } catch (err) {
+      showToast({ message: err instanceof Error ? err.message : 'Briefing failed' });
+    } finally {
+      setRunningBrief(null);
+    }
   }
 
   return (
     <View style={styles.container}>
+      <Pressable style={styles.navCard} onPress={() => router.push('/settings')}>
+        <View>
+          <Text style={styles.navTitle}>Settings</Text>
+          <Text style={styles.navSub}>
+            Profile, timezone, quiet hours, App Lock, Trash, sessions
+          </Text>
+        </View>
+        <Text style={styles.chevron}>›</Text>
+      </Pressable>
+
+      <Pressable style={styles.navCard} onPress={() => router.push('/usage')}>
+        <View>
+          <Text style={styles.navTitle}>LLM Usage</Text>
+          <Text style={styles.navSub}>
+            Today's tokens per tier and Groq key pool status
+          </Text>
+        </View>
+        <Text style={styles.chevron}>›</Text>
+      </Pressable>
+
+      <Pressable style={styles.navCard} onPress={() => router.push('/memory')}>
+        <View>
+          <Text style={styles.navTitle}>Memory Facts</Text>
+          <Text style={styles.navSub}>
+            Search, pin, edit, and delete remembered facts
+          </Text>
+        </View>
+        <Text style={styles.chevron}>›</Text>
+      </Pressable>
+
+      <Pressable style={styles.navCard} onPress={() => router.push('/mail')}>
+        <View>
+          <Text style={styles.navTitle}>Mail Digest</Text>
+          <Text style={styles.navSub}>
+            Read-only email digests, deadlines & email-derived proposals
+          </Text>
+        </View>
+        <Text style={styles.chevron}>›</Text>
+      </Pressable>
+
+      <Pressable style={styles.navCard} onPress={() => router.push('/news')}>
+        <View>
+          <Text style={styles.navTitle}>News Digest</Text>
+          <Text style={styles.navSub}>
+            Topic-ranked headlines, source health & short summaries
+          </Text>
+        </View>
+        <Text style={styles.chevron}>›</Text>
+      </Pressable>
+
       <View style={styles.card}>
         <Text style={styles.sectionLabel}>Account</Text>
         <Text style={styles.value}>{email}</Text>
@@ -56,17 +138,30 @@ export default function MoreScreen() {
         <Text style={[styles.sectionLabel, styles.spaced]}>Backend Connection</Text>
         <Text style={styles.value}>{probeResult}</Text>
 
-        <Pressable style={styles.secondaryBtn} onPress={handleProbeBackend}>
+        <Pressable style={styles.secondaryBtn} onPress={() => void handleProbeBackend()}>
           <Text style={styles.secondaryBtnText}>Verify Backend & JWT</Text>
         </Pressable>
       </View>
 
       <View style={styles.card}>
-        <Text style={styles.sectionLabel}>Coming in later phases</Text>
-        <Text style={styles.copy}>Mail digest · News · Memory · Usage · Settings</Text>
+        <Text style={styles.sectionLabel}>On-Demand Briefings</Text>
+        <View style={styles.briefRow}>
+          {(['morning', 'evening', 'weekly'] as BriefingKind[]).map((kind) => (
+            <Pressable
+              key={kind}
+              style={[styles.secondaryBtn, styles.briefBtn]}
+              onPress={() => void handleGenerateBriefing(kind)}
+              disabled={runningBrief !== null}
+            >
+              <Text style={styles.secondaryBtnText}>
+                {runningBrief === kind ? '...' : kind[0].toUpperCase() + kind.slice(1)}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
       </View>
 
-      <Pressable style={styles.signOutBtn} onPress={handleSignOut}>
+      <Pressable style={styles.signOutBtn} onPress={() => void handleSignOut()}>
         <Text style={styles.signOutText}>Sign Out</Text>
       </Pressable>
     </View>
@@ -79,6 +174,31 @@ const styles = StyleSheet.create({
     backgroundColor: '#0B0D12',
     padding: 16,
     gap: 16,
+  },
+  navCard: {
+    backgroundColor: '#131722',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#1F2636',
+    padding: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  navTitle: {
+    color: '#F3F4F6',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  navSub: {
+    color: '#9CA3AF',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  chevron: {
+    color: '#60A5FA',
+    fontSize: 22,
+    fontWeight: '700',
   },
   card: {
     backgroundColor: '#131722',
@@ -96,6 +216,14 @@ const styles = StyleSheet.create({
   },
   spaced: {
     marginTop: 14,
+  },
+  briefRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  briefBtn: {
+    flex: 1,
+    marginTop: 10,
   },
   value: {
     color: '#F3F4F6',

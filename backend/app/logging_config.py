@@ -17,6 +17,11 @@ _BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*")
 _JWT_RE = re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _SB_SECRET_RE = re.compile(r"\bsb_secret_[A-Za-z0-9_\-]{12,}\b")
+_GOOGLE_OAUTH_RE = re.compile(r"\b(?:ya29\.[A-Za-z0-9\-._~+/]+|1//[A-Za-z0-9\-._~+/]+)\b")
+_KV_SECRET_RE = re.compile(
+    r'(?i)("?(?:refresh_token|access_token|refresh_token_enc|client_secret|'
+    r'tick_secret|token_enc_key)"?\s*[:=]\s*"?)([^"\s,}]+)'
+)
 
 
 def hash_user_id(user_id: str) -> str:
@@ -25,9 +30,11 @@ def hash_user_id(user_id: str) -> str:
 
 
 def redact_sensitive(text: str) -> str:
-    """Scrub keys, JWTs, Bearer headers, and email addresses from log strings."""
-    redacted = _GROQ_KEY_RE.sub("[REDACTED_GROQ_KEY]", text)
+    """Scrub keys, JWTs, OAuth tokens, Bearer headers, and email addresses from logs."""
+    redacted = _KV_SECRET_RE.sub(r"\1[REDACTED_SECRET]", text)
+    redacted = _GROQ_KEY_RE.sub("[REDACTED_GROQ_KEY]", redacted)
     redacted = _SB_SECRET_RE.sub("[REDACTED_SB_KEY]", redacted)
+    redacted = _GOOGLE_OAUTH_RE.sub("[REDACTED_OAUTH_TOKEN]", redacted)
     redacted = _BEARER_RE.sub("Bearer [REDACTED_TOKEN]", redacted)
     redacted = _JWT_RE.sub("[REDACTED_JWT]", redacted)
     redacted = _EMAIL_RE.sub("[REDACTED_EMAIL]", redacted)

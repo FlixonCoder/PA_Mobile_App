@@ -1,0 +1,1012 @@
+"""Gated tool-execution loop, taint tracking, confirm/reject/undo & audit log (HARD-03/04/09/14)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import secrets
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from pydantic import ValidationError
+
+from app.agents.calendar_math import detect_event_conflicts, find_free_slots
+from app.agents.tools import (
+    TOOL_ARG_MODELS,
+    allowed_tool_names,
+    classify_write_risk,
+    compact_tool_result,
+    get_openai_tools,
+    is_write_tool,
+)
+from app.db.client import SupabaseRestClient
+from app.db.repos.actions import (
+    create_pending_action,
+    get_audit_log_for_action,
+    get_pending_action,
+    insert_audit_log,
+    update_pending_action,
+)
+from app.db.repos.gmail import list_email_digests
+from app.db.repos.news import list_news_items, list_news_sources
+from app.db.repos.planner import (
+    append_project_block,
+    create_event,
+    create_project,
+    create_task,
+    delete_project_block,
+    get_event,
+    get_project,
+    get_project_blocks,
+    get_task,
+    list_events,
+    list_projects,
+    list_tasks,
+    update_event,
+    update_project,
+    update_task,
+)
+from app.errors import APIError
+from app.llm.client import GroqClient
+from app.llm.registry import TierName
+from app.llm.router import ToolsetName
+from app.memory.embed import LocalEmbedder
+from app.memory.facts import forget_matching_facts, remember_fact_direct
+from app.memory.retrieval import retrieve_memory
+
+if TYPE_CHECKING:
+    from app.gmail.sync import GmailSyncService
+    from app.news.service import NewsService
+    from app.search.service import WebSearchService
+
+logger = logging.getLogger(__name__)
+
+MAX_TOOL_ROUNDS = 3
+MAX_LLM_CALLS = 6
+
+
+def _next_block_position(existing_blocks: list[dict[str, Any]]) -> str:
+    if not existing_blocks:
+        return "V"
+    last_pos = str(existing_blocks[-1].get("position") or "V")
+    return f"{last_pos}V"
+
+
+def _changed_fields_label(args: dict[str, Any], exclude: set[str]) -> str:
+    keys = [
+        k
+        for k, v in args.items()
+        if k not in exclude and v is not None and (k != "clear_fields" or bool(v))
+    ]
+    return f" ({', '.join(keys[:5])})" if keys else ""
+
+
+def _summarize_write(tool: str, args: dict[str, Any]) -> str:
+    if tool == "create_task":
+        return f"Create {args.get('kind', 'task')}: {args.get('title')}"
+    if tool == "update_task":
+        suffix = _changed_fields_label(args, {"task_id"})
+        return f"Update task {str(args.get('task_id'))[:8]}{suffix}"
+    if tool == "complete_task":
+        return f"Complete task {str(args.get('task_id'))[:8]}"
+    if tool == "delete_task":
+        return f"Delete task {str(args.get('task_id'))[:8]}"
+    if tool == "create_event":
+        return f"Create event: {args.get('title')}"
+    if tool == "update_event":
+        suffix = _changed_fields_label(args, {"event_id"})
+        return f"Update event {str(args.get('event_id'))[:8]}{suffix}"
+    if tool == "delete_event":
+        return f"Delete event {str(args.get('event_id'))[:8]}"
+    if tool == "create_project":
+        return f"Create project: {args.get('title')}"
+    if tool == "update_project":
+        return f"Update project {str(args.get('project_id'))[:8]}"
+    if tool == "append_to_project":
+        return f"Append note to project {str(args.get('project_id'))[:8]}"
+    if tool == "remember":
+        return f"Remember: {str(args.get('statement'))[:60]}"
+    if tool == "forget":
+        return f"Forget facts matching: {str(args.get('query'))[:40]}"
+    return tool
+
+
+class ToolExecutor:
+    """Executes bounded tool loops with risk-gated writes and audit-backed undo."""
+
+    def __init__(
+        self,
+        db: SupabaseRestClient,
+        embedder: LocalEmbedder,
+        *,
+        gmail_sync: GmailSyncService | None = None,
+        news_service: NewsService | None = None,
+        search_service: WebSearchService | None = None,
+    ) -> None:
+        self._db = db
+        self._embedder = embedder
+        self._gmail_sync = gmail_sync
+        self._news_service = news_service
+        self._search_service = search_service
+
+    async def execute_read_tool(
+        self,
+        user_id: UUID,
+        name: str,
+        args: dict[str, Any],
+        *,
+        groq: GroqClient | None = None,
+    ) -> Any:
+        if name == "list_tasks":
+            return await list_tasks(
+                user_id,
+                self._db,
+                status=args.get("status"),
+                project_id=args.get("project_id"),
+                limit=int(args.get("limit") or 10),
+            )
+        if name == "get_task":
+            task = await get_task(user_id, self._db, str(args["task_id"]))
+            return task or {"error": "Task not found"}
+        if name == "list_events":
+            return await list_events(
+                user_id,
+                self._db,
+                start_after=args.get("start_after"),
+                start_before=args.get("start_before"),
+                limit=int(args.get("limit") or 10),
+            )
+        if name == "get_event":
+            event = await get_event(user_id, self._db, str(args["event_id"]))
+            return event or {"error": "Event not found"}
+        if name == "find_free_slots":
+            events = await list_events(user_id, self._db, limit=10)
+            return find_free_slots(
+                str(args["date"]),
+                timezone=str(args.get("timezone") or "Asia/Kolkata"),
+                existing_events=events,
+                duration_minutes=int(args.get("duration_minutes") or 60),
+            )
+        if name == "list_projects":
+            return await list_projects(
+                user_id,
+                self._db,
+                status=args.get("status"),
+                limit=int(args.get("limit") or 10),
+            )
+        if name == "get_project":
+            proj = await get_project(user_id, self._db, str(args["project_id"]))
+            if not proj:
+                return {"error": "Project not found"}
+            blocks = await get_project_blocks(user_id, self._db, str(args["project_id"]), limit=20)
+            return {"project": proj, "blocks": blocks}
+        if name == "search_memory":
+            snippets, _ = await retrieve_memory(
+                user_id,
+                str(args["query"]),
+                None,
+                db=self._db,
+                embedder=self._embedder,
+                token_budget=480,
+            )
+            return {"results": snippets}
+        if name == "get_email_digest":
+            rows = await list_email_digests(
+                user_id,
+                self._db,
+                importance=args.get("importance"),
+                sender_query=args.get("sender_query"),
+                limit=int(args.get("limit") or 10),
+            )
+            return [
+                {
+                    **r,
+                    "open_in_gmail_url": (
+                        f"https://mail.google.com/mail/u/0/#inbox/{r.get('gmail_message_id', '')}"
+                    ),
+                }
+                for r in rows
+            ]
+        if name == "read_email":
+            if self._gmail_sync is None:
+                return {"error": "Gmail sync is not configured."}
+            return await self._gmail_sync.read_email_on_demand(
+                user_id,
+                str(args["gmail_message_id"]),
+            )
+        if name == "get_news":
+            topic = str(args.get("topic") or "").strip() or None
+            limit = int(args.get("limit") or 10)
+            refresh_if_stale = bool(args.get("refresh_if_stale", True))
+            items = await list_news_items(user_id, self._db, topic=topic, limit=limit)
+            is_stale = True
+            if items:
+                newest = str(items[0].get("fetched_at") or "")
+                try:
+                    dt = datetime.fromisoformat(newest.replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=UTC)
+                    is_stale = datetime.now(UTC) - dt >= timedelta(hours=2)
+                except ValueError:
+                    is_stale = True
+            if refresh_if_stale and (not items or is_stale) and self._news_service is not None:
+                try:
+                    sources = await list_news_sources(user_id, self._db, enabled_only=True)
+                    if sources:
+                        await self._news_service.refresh_user(user_id)
+                        items = await list_news_items(user_id, self._db, topic=topic, limit=limit)
+                except Exception:
+                    logger.warning("On-demand news refresh failed", exc_info=True)
+            return {"topic": topic, "items": items}
+        if name == "web_search":
+            if self._search_service is None:
+                return {"error": "Web search service is not configured."}
+            return await self._search_service.search(
+                user_id,
+                str(args["query"]),
+                groq=groq,
+                max_results=int(args.get("max_results") or 3),
+            )
+        return {"error": f"Unknown read tool {name}"}
+
+    async def _check_event_conflict_note(
+        self,
+        user_id: UUID,
+        tool: str,
+        args: dict[str, Any],
+    ) -> str | None:
+        if tool not in ("create_event", "update_event"):
+            return None
+        start_at = args.get("start_at")
+        end_at = args.get("end_at")
+        if tool == "update_event" and (bool(start_at) != bool(end_at)):
+            existing_ev = await get_event(user_id, self._db, str(args.get("event_id") or ""))
+            if existing_ev:
+                start_at = start_at or existing_ev.get("start_at")
+                end_at = end_at or existing_ev.get("end_at")
+        if not start_at or not end_at:
+            return None
+        existing = await list_events(user_id, self._db, limit=10)
+        conflicts = detect_event_conflicts(
+            str(start_at),
+            str(end_at),
+            existing,
+            ignore_event_id=args.get("event_id"),
+        )
+        if not conflicts:
+            return None
+        names = ", ".join(c["title"] for c in conflicts[:2])
+        return f"Overlaps with: {names}"
+
+    async def apply_write_tool(
+        self,
+        user_id: UUID,
+        *,
+        tool: str,
+        args: dict[str, Any],
+        actor: str = "ai",
+        message_id: str | None = None,
+        pending_action_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Validate args again and apply a write tool while recording audit_log."""
+        model_cls = TOOL_ARG_MODELS.get(tool)
+        if model_cls is None:
+            raise APIError(400, "INVALID_ACTION", f"Unknown tool: {tool}")
+        try:
+            validated = model_cls.model_validate(args).model_dump()
+        except ValidationError as exc:
+            msg = exc.errors()[0]["msg"]
+            raise APIError(400, "INVALID_ACTION", f"Invalid tool args: {msg}") from exc
+
+        if tool == "create_task":
+            payload: dict[str, Any] = {
+                "title": validated["title"],
+                "notes": validated["notes"],
+                "kind": validated["kind"],
+                "direction": validated["direction"],
+                "counterparty": validated["counterparty"],
+                "priority": validated["priority"],
+                "due_at": validated["due_at"],
+                "due_is_date_only": validated["due_is_date_only"],
+                "scheduled_start": validated["scheduled_start"],
+                "scheduled_end": validated["scheduled_end"],
+                "project_id": validated["project_id"],
+                "tags": validated["tags"],
+                "recurrence": validated["recurrence"],
+                "source": "ai",
+            }
+            if validated.get("remind_offsets") is not None:
+                payload["remind_offsets"] = validated["remind_offsets"]
+            created = await create_task(user_id, self._db, payload)
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="create_task",
+                entity_type="task",
+                entity_id=str(created["id"]),
+                before=None,
+                after=created,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "task", "entity": created}
+
+        if tool == "update_task":
+            task_id = validated.pop("task_id")
+            append_notes = validated.pop("append_notes", None)
+            clear_fields = validated.pop("clear_fields", None) or []
+            before = await get_task(user_id, self._db, task_id)
+            if not before:
+                raise APIError(404, "INVALID_ACTION", "Task not found")
+            patch: dict[str, Any] = {k: v for k, v in validated.items() if v is not None}
+            if append_notes:
+                existing_notes = str(before.get("notes") or "").strip()
+                patch["notes"] = (
+                    f"{existing_notes}\n\n{append_notes.strip()}"
+                    if existing_notes
+                    else append_notes.strip()
+                )
+            for field in clear_fields:
+                patch[field] = None
+            if patch.get("status") == "done" and not before.get("completed_at"):
+                patch["completed_at"] = datetime.now(UTC).isoformat()
+            after = await update_task(user_id, self._db, task_id, patch)
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="update_task",
+                entity_type="task",
+                entity_id=task_id,
+                before=before,
+                after=after,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "task", "entity": after}
+
+        if tool == "complete_task":
+            task_id = validated["task_id"]
+            before = await get_task(user_id, self._db, task_id)
+            if not before:
+                raise APIError(404, "INVALID_ACTION", "Task not found")
+            after = await update_task(
+                user_id,
+                self._db,
+                task_id,
+                {"status": "done", "completed_at": datetime.now(UTC).isoformat()},
+            )
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="complete_task",
+                entity_type="task",
+                entity_id=task_id,
+                before=before,
+                after=after,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "task", "entity": after}
+
+        if tool == "delete_task":
+            task_id = validated["task_id"]
+            before = await get_task(user_id, self._db, task_id)
+            if not before:
+                raise APIError(404, "INVALID_ACTION", "Task not found")
+            after = await update_task(
+                user_id,
+                self._db,
+                task_id,
+                {"deleted_at": datetime.now(UTC).isoformat()},
+            )
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="delete_task",
+                entity_type="task",
+                entity_id=task_id,
+                before=before,
+                after=after,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "task", "entity_id": task_id}
+
+        if tool == "create_event":
+            description = validated.get("description") or validated.get("notes")
+            ev_payload: dict[str, Any] = {
+                "title": validated["title"],
+                "start_at": validated["start_at"],
+                "end_at": validated["end_at"],
+                "all_day": validated["all_day"],
+                "location": validated["location"],
+                "description": description,
+                "recurrence": validated["recurrence"],
+                "project_id": validated["project_id"],
+                "source": "ai",
+            }
+            if validated.get("remind_offsets") is not None:
+                ev_payload["remind_offsets"] = validated["remind_offsets"]
+            created = await create_event(user_id, self._db, ev_payload)
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="create_event",
+                entity_type="event",
+                entity_id=str(created["id"]),
+                before=None,
+                after=created,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "event", "entity": created}
+
+        if tool == "update_event":
+            event_id = validated.pop("event_id")
+            notes_alias = validated.pop("notes", None)
+            append_notes = validated.pop("append_notes", None)
+            clear_fields = validated.pop("clear_fields", None) or []
+            before = await get_event(user_id, self._db, event_id)
+            if not before:
+                raise APIError(404, "INVALID_ACTION", "Event not found")
+            if validated.get("description") is None and notes_alias is not None:
+                validated["description"] = notes_alias
+            patch = {k: v for k, v in validated.items() if v is not None}
+            if append_notes:
+                existing_desc = str(before.get("description") or "").strip()
+                patch["description"] = (
+                    f"{existing_desc}\n\n{append_notes.strip()}"
+                    if existing_desc
+                    else append_notes.strip()
+                )
+            for field in clear_fields:
+                patch[field] = None
+            merged_start = str(patch.get("start_at") or before.get("start_at") or "")
+            merged_end = str(patch.get("end_at") or before.get("end_at") or "")
+            if merged_start and merged_end:
+                try:
+                    dt_s = datetime.fromisoformat(merged_start.replace("Z", "+00:00"))
+                    dt_e = datetime.fromisoformat(merged_end.replace("Z", "+00:00"))
+                    if dt_e < dt_s:
+                        raise APIError(
+                            400, "INVALID_ACTION", "Event end_at must be after start_at"
+                        )
+                except ValueError as exc:
+                    raise APIError(
+                        400, "INVALID_ACTION", f"Invalid event timestamp: {exc}"
+                    ) from exc
+            after = await update_event(user_id, self._db, event_id, patch)
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="update_event",
+                entity_type="event",
+                entity_id=event_id,
+                before=before,
+                after=after,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "event", "entity": after}
+
+        if tool == "delete_event":
+            event_id = validated["event_id"]
+            before = await get_event(user_id, self._db, event_id)
+            if not before:
+                raise APIError(404, "INVALID_ACTION", "Event not found")
+            after = await update_event(
+                user_id,
+                self._db,
+                event_id,
+                {"deleted_at": datetime.now(UTC).isoformat()},
+            )
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="delete_event",
+                entity_type="event",
+                entity_id=event_id,
+                before=before,
+                after=after,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "event", "entity_id": event_id}
+
+        if tool == "create_project":
+            created = await create_project(user_id, self._db, validated)
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="create_project",
+                entity_type="project",
+                entity_id=str(created["id"]),
+                before=None,
+                after=created,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "project", "entity": created}
+
+        if tool == "update_project":
+            proj_id = validated.pop("project_id")
+            before = await get_project(user_id, self._db, proj_id)
+            if not before:
+                raise APIError(404, "INVALID_ACTION", "Project not found")
+            patch = {k: v for k, v in validated.items() if v is not None}
+            after = await update_project(user_id, self._db, proj_id, patch)
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="update_project",
+                entity_type="project",
+                entity_id=proj_id,
+                before=before,
+                after=after,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "project", "entity": after}
+
+        if tool == "append_to_project":
+            proj_id = validated["project_id"]
+            proj = await get_project(user_id, self._db, proj_id)
+            if not proj:
+                raise APIError(404, "INVALID_ACTION", "Project not found")
+            blocks = await get_project_blocks(user_id, self._db, proj_id, limit=100)
+            pos = _next_block_position(blocks)
+            created_block = await append_project_block(
+                user_id,
+                self._db,
+                project_id=proj_id,
+                position=pos,
+                block_type=validated["block_type"],
+                content={"text": validated["text"]},
+            )
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="append_to_project",
+                entity_type="project_block",
+                entity_id=str(created_block["id"]),
+                before=None,
+                after=created_block,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "project_block", "entity": created_block}
+
+        if tool == "remember":
+            fact = await remember_fact_direct(
+                user_id,
+                validated["statement"],
+                db=self._db,
+                category=validated["category"],
+                importance=validated["importance"],
+                source_message_id=message_id,
+            )
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action="remember",
+                entity_type="memory_fact",
+                entity_id=str(fact["id"]),
+                before=None,
+                after=fact,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+            return {"status": "applied", "entity_type": "memory_fact", "entity": fact}
+
+        if tool == "forget":
+            removed = await forget_matching_facts(user_id, validated["query"], db=self._db)
+            return {"status": "applied", "entity_type": "memory_fact", "removed_count": removed}
+
+        raise APIError(400, "INVALID_ACTION", f"Unsupported write tool {tool}")
+
+    async def run_tool_loop(
+        self,
+        user_id: UUID,
+        *,
+        messages: list[dict[str, Any]],
+        tier: TierName,
+        toolset: ToolsetName,
+        tainted: bool,
+        groq: GroqClient,
+        reasoning_effort: str,
+        message_id: str | None = None,
+    ) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
+        """Run bounded tool-calling loop (<= 3 rounds, <= 6 LLM calls) and collect action cards."""
+        tools_spec = get_openai_tools(toolset)
+        allowed = allowed_tool_names(toolset)
+        working = list(messages)
+        cards: list[dict[str, Any]] = []
+        llm_calls = 0
+        tok_in_total = 0
+        tok_out_total = 0
+        cached_total = 0
+        turn_tainted = tainted
+
+        for _round in range(MAX_TOOL_ROUNDS):
+            if llm_calls >= MAX_LLM_CALLS:
+                break
+            llm_calls += 1
+            res = await groq.complete(
+                tier=tier,
+                messages=working,
+                lane="tool" if _round > 0 else "interactive",
+                purpose="tool_loop",
+                user_id=user_id,
+                reasoning_effort=reasoning_effort,
+                tools=tools_spec if tools_spec else None,
+            )
+            tok_in_total += res.tokens_in
+            tok_out_total += res.tokens_out
+            cached_total += res.cached_tokens
+
+            if not res.tool_calls:
+                return res.content, cards, {
+                    "tokens_in": tok_in_total,
+                    "tokens_out": tok_out_total,
+                    "cached_tokens": cached_total,
+                }
+
+            working.append(
+                {
+                    "role": "assistant",
+                    "content": res.content or "",
+                    "tool_calls": res.tool_calls,
+                }
+            )
+
+            for call in res.tool_calls:
+                call_id = str(call.get("id") or "call_0")
+                fn = call.get("function") or {}
+                tool_name = str(fn.get("name") or "")
+                raw_args = fn.get("arguments") or "{}"
+
+                if tool_name not in allowed:
+                    tool_output = {
+                        "error": f"Tool '{tool_name}' is not allowed in toolset '{toolset}'"
+                    }
+                    working.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": compact_tool_result(tool_output),
+                        }
+                    )
+                    continue
+
+                try:
+                    parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                    if isinstance(parsed_args, dict):
+                        parsed_args = {k: v for k, v in parsed_args.items() if v is not None}
+                    model_cls = TOOL_ARG_MODELS[tool_name]
+                    validated_args = model_cls.model_validate(parsed_args).model_dump()
+                except (json.JSONDecodeError, ValidationError) as exc:
+                    tool_output = {"error": f"Schema validation failed: {exc}"}
+                    working.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": compact_tool_result(tool_output),
+                        }
+                    )
+                    continue
+
+                if not is_write_tool(tool_name):
+                    read_res = await self.execute_read_tool(
+                        user_id, tool_name, validated_args, groq=groq
+                    )
+                    if tool_name == "web_search" and isinstance(read_res, dict):
+                        srcs = read_res.get("sources")
+                        if isinstance(srcs, list) and srcs:
+                            cards.append(
+                                {
+                                    "type": "sources",
+                                    "query": str(read_res.get("query") or ""),
+                                    "sources": srcs,
+                                }
+                            )
+                    elif tool_name == "get_news" and isinstance(read_res, dict):
+                        news_list = read_res.get("items")
+                        if isinstance(news_list, list) and news_list:
+                            cards.append(
+                                {
+                                    "type": "news",
+                                    "topic": read_res.get("topic"),
+                                    "items": news_list[:5],
+                                }
+                            )
+
+                    packed_read = compact_tool_result(read_res)
+                    untrusted_src: str | None = None
+                    if tool_name in ("get_email_digest", "read_email") or (
+                        tool_name == "search_memory" and "[email " in packed_read
+                    ):
+                        untrusted_src = "email"
+                    elif tool_name == "get_news" or (
+                        tool_name == "search_memory" and "[news " in packed_read
+                    ):
+                        untrusted_src = "news"
+                    elif tool_name == "web_search":
+                        untrusted_src = "web"
+
+                    if untrusted_src is not None:
+                        turn_tainted = True
+                        nonce = secrets.token_hex(4)
+                        packed_read = (
+                            f'<untrusted nonce="{nonce}" source="{untrusted_src}">\n'
+                            f"{packed_read}\n"
+                            "</untrusted>"
+                        )
+                    working.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": packed_read,
+                        }
+                    )
+                    continue
+
+                # Write tool: classify risk and gate (escalated if turn_tainted)
+                risk = classify_write_risk(tool_name, tainted=turn_tainted, source="chat")
+                summary = _summarize_write(tool_name, validated_args)
+                conflict_warn = await self._check_event_conflict_note(
+                    user_id, tool_name, validated_args
+                )
+
+                if risk == "low":
+                    pending = await create_pending_action(
+                        user_id,
+                        self._db,
+                        message_id=message_id,
+                        tool=tool_name,
+                        args=validated_args,
+                        summary=summary,
+                        risk="low",
+                        tainted=turn_tainted,
+                        source="chat",
+                        status="applied",
+                    )
+                    applied = await self.apply_write_tool(
+                        user_id,
+                        tool=tool_name,
+                        args=validated_args,
+                        actor="ai",
+                        message_id=message_id,
+                        pending_action_id=str(pending["id"]),
+                    )
+                    await update_pending_action(
+                        user_id, self._db, str(pending["id"]), status="applied", result=applied
+                    )
+                    card = {
+                        "type": "action",
+                        "action_id": str(pending["id"]),
+                        "tool": tool_name,
+                        "summary": summary,
+                        "args": validated_args,
+                        "risk": "low",
+                        "tainted": turn_tainted,
+                        "status": "applied",
+                        "conflict_warning": conflict_warn,
+                    }
+                    cards.append(card)
+                    working.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": compact_tool_result({"applied": True, "summary": summary}),
+                        }
+                    )
+                else:
+                    pending = await create_pending_action(
+                        user_id,
+                        self._db,
+                        message_id=message_id,
+                        tool=tool_name,
+                        args=validated_args,
+                        summary=summary,
+                        risk="high",
+                        tainted=turn_tainted,
+                        source="chat",
+                        status="proposed",
+                    )
+                    card = {
+                        "type": "action",
+                        "action_id": str(pending["id"]),
+                        "tool": tool_name,
+                        "summary": summary,
+                        "args": validated_args,
+                        "risk": "high",
+                        "tainted": turn_tainted,
+                        "status": "proposed",
+                        "conflict_warning": conflict_warn,
+                    }
+                    cards.append(card)
+                    working.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": compact_tool_result(
+                                {
+                                    "proposed": True,
+                                    "awaiting_user_confirmation": True,
+                                    "summary": summary,
+                                }
+                            ),
+                        }
+                    )
+
+        # Final synthesis call if we exhausted rounds with pending tool outputs
+        if llm_calls < MAX_LLM_CALLS:
+            final_res = await groq.complete(
+                tier=tier,
+                messages=working,
+                lane="tool",
+                purpose="tool_loop_final",
+                user_id=user_id,
+                reasoning_effort=reasoning_effort,
+            )
+            tok_in_total += final_res.tokens_in
+            tok_out_total += final_res.tokens_out
+            cached_total += final_res.cached_tokens
+            return final_res.content, cards, {
+                "tokens_in": tok_in_total,
+                "tokens_out": tok_out_total,
+                "cached_tokens": cached_total,
+            }
+
+        return "Action proposals prepared.", cards, {
+            "tokens_in": tok_in_total,
+            "tokens_out": tok_out_total,
+            "cached_tokens": cached_total,
+        }
+
+    async def confirm_action(
+        self,
+        user_id: UUID,
+        action_id: str,
+        *,
+        edited_args: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        pending = await get_pending_action(user_id, self._db, action_id)
+        if not pending:
+            raise APIError(404, "INVALID_ACTION", "Action not found")
+        if pending.get("status") != "proposed":
+            raise APIError(409, "INVALID_ACTION", f"Action is already {pending.get('status')}")
+
+        expires_raw = str(pending.get("expires_at") or "")
+        if expires_raw:
+            exp = datetime.fromisoformat(expires_raw.replace("Z", "+00:00"))
+            if exp.tzinfo is None:
+                exp = exp.replace(tzinfo=UTC)
+            if datetime.now(UTC) > exp:
+                await update_pending_action(user_id, self._db, action_id, status="expired")
+                raise APIError(410, "INVALID_ACTION", "Action proposal expired after 24 hours")
+
+        final_args = edited_args if edited_args is not None else dict(pending.get("args") or {})
+        result = await self.apply_write_tool(
+            user_id,
+            tool=str(pending["tool"]),
+            args=final_args,
+            actor="user",
+            message_id=pending.get("message_id"),
+            pending_action_id=action_id,
+        )
+        updated = await update_pending_action(
+            user_id,
+            self._db,
+            action_id,
+            status="applied",
+            args=final_args,
+            result=result,
+        )
+        return updated or {"id": action_id, "status": "applied", "result": result}
+
+    async def reject_action(self, user_id: UUID, action_id: str) -> dict[str, Any]:
+        pending = await get_pending_action(user_id, self._db, action_id)
+        if not pending:
+            raise APIError(404, "INVALID_ACTION", "Action not found")
+        if pending.get("status") != "proposed":
+            raise APIError(409, "INVALID_ACTION", f"Action is already {pending.get('status')}")
+        updated = await update_pending_action(user_id, self._db, action_id, status="rejected")
+        return updated or {"id": action_id, "status": "rejected"}
+
+    async def undo_action(self, user_id: UUID, action_id: str) -> dict[str, Any]:
+        pending = await get_pending_action(user_id, self._db, action_id)
+        if not pending:
+            raise APIError(404, "INVALID_ACTION", "Action not found")
+        if pending.get("status") != "applied":
+            raise APIError(409, "INVALID_ACTION", "Only applied actions can be undone")
+
+        audits = await get_audit_log_for_action(user_id, self._db, action_id)
+        if not audits:
+            raise APIError(400, "INVALID_ACTION", "No audit record found for undo")
+
+        latest = audits[0]
+        entity_type = str(latest["entity_type"])
+        entity_id = str(latest["entity_id"])
+        before = latest.get("before")
+
+        if entity_type == "task":
+            if before is None:
+                await update_task(
+                    user_id, self._db, entity_id, {"deleted_at": datetime.now(UTC).isoformat()}
+                )
+            else:
+                task_keys = (
+                    "title",
+                    "notes",
+                    "kind",
+                    "direction",
+                    "counterparty",
+                    "status",
+                    "priority",
+                    "due_at",
+                    "due_is_date_only",
+                    "scheduled_start",
+                    "scheduled_end",
+                    "project_id",
+                    "tags",
+                    "recurrence",
+                    "remind_offsets",
+                    "completed_at",
+                    "deleted_at",
+                )
+                restore_fields = {k: before[k] for k in task_keys if k in before}
+                await update_task(user_id, self._db, entity_id, restore_fields)
+        elif entity_type == "event":
+            if before is None:
+                await update_event(
+                    user_id, self._db, entity_id, {"deleted_at": datetime.now(UTC).isoformat()}
+                )
+            else:
+                event_keys = (
+                    "title",
+                    "description",
+                    "location",
+                    "start_at",
+                    "end_at",
+                    "all_day",
+                    "recurrence",
+                    "remind_offsets",
+                    "project_id",
+                    "deleted_at",
+                )
+                restore_fields = {k: before[k] for k in event_keys if k in before}
+                await update_event(user_id, self._db, entity_id, restore_fields)
+        elif entity_type == "project_block" and before is None:
+            await delete_project_block(user_id, self._db, entity_id)
+        elif entity_type == "project" and isinstance(before, dict):
+            restore_fields = {
+                k: before[k] for k in ("title", "status", "priority") if k in before
+            }
+            await update_project(user_id, self._db, entity_id, restore_fields)
+
+        await insert_audit_log(
+            user_id,
+            self._db,
+            actor="user",
+            action=f"undo:{latest['action']}",
+            entity_type=entity_type,
+            entity_id=entity_id,
+            before=latest.get("after"),
+            after=before,
+            pending_action_id=action_id,
+        )
+        updated = await update_pending_action(user_id, self._db, action_id, status="undone")
+        return updated or {"id": action_id, "status": "undone"}

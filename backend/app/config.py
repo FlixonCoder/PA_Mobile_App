@@ -43,6 +43,15 @@ class Settings(BaseSettings):
     models_config: str = "app/llm/models.yaml"
 
     max_request_bytes: int = 16 * 1024  # 16 KB (Arch §9, HARD-08)
+    daily_user_token_quota: int = 80_000  # Soft daily user token cap (LLM-09)
+    cors_origins: str = ""  # Optional comma-separated extra CORS origins
+
+    @property
+    def allowed_cors_origins(self) -> list[str]:
+        """Parse optional comma-separated CORS origins."""
+        if not self.cors_origins.strip():
+            return []
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     @property
     def groq_keys(self) -> dict[str, SecretStr]:

@@ -1,5 +1,9 @@
 /// <reference types="jest" />
 
+jest.mock('react-native', () => ({
+  Platform: { OS: 'android' },
+}));
+
 jest.mock('expo-secure-store', () => ({
   getItemAsync: jest.fn(),
   setItemAsync: jest.fn(),

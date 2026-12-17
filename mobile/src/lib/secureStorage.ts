@@ -4,6 +4,7 @@
  * so larger session JSON payloads are transparently split into chunked keys.
  */
 import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
 
 export interface KeyValueStore {
   getItemAsync(key: string): Promise<string | null>;
@@ -17,8 +18,16 @@ const CHUNK_ITEM_PREFIX = '.__c_';
 
 const memoryFallback = new Map<string, string>();
 
+const isWebLocalStorageAvailable = (): boolean =>
+  Platform.OS === 'web' &&
+  typeof window !== 'undefined' &&
+  typeof window.localStorage !== 'undefined';
+
 const defaultStore: KeyValueStore = {
   async getItemAsync(key: string): Promise<string | null> {
+    if (isWebLocalStorageAvailable()) {
+      return window.localStorage.getItem(key);
+    }
     try {
       return await SecureStore.getItemAsync(key);
     } catch {
@@ -26,6 +35,10 @@ const defaultStore: KeyValueStore = {
     }
   },
   async setItemAsync(key: string, value: string): Promise<void> {
+    if (isWebLocalStorageAvailable()) {
+      window.localStorage.setItem(key, value);
+      return;
+    }
     try {
       await SecureStore.setItemAsync(key, value);
     } catch {
@@ -33,6 +46,10 @@ const defaultStore: KeyValueStore = {
     }
   },
   async deleteItemAsync(key: string): Promise<void> {
+    if (isWebLocalStorageAvailable()) {
+      window.localStorage.removeItem(key);
+      return;
+    }
     try {
       await SecureStore.deleteItemAsync(key);
     } catch {

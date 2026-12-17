@@ -1,12 +1,21 @@
 import { Session } from '@supabase/supabase-js';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Stack, useRouter, useSegments } from 'expo-router';
+import { Stack, useRootNavigationState, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, View } from 'react-native';
 
 import { isBackendConfigured, pingHealth } from '@/api/backend';
+import { postSyncOpen } from '@/api/chat';
+import { flushOfflineTaskMutations } from '@/api/queries/tasks';
 import { isSupabaseConfigured, supabase } from '@/api/supabase';
+import { AppLockGate } from '@/components/AppLockGate';
+import { ToastBanner } from '@/components/ToastBanner';
+import {
+  registerPushTokenForSession,
+  subscribeToNotificationActions,
+} from '@/lib/notifications';
+import { hydrateQueryCache, persistQueryCache } from '@/lib/queryPersistence';
 import { useUIStore } from '@/store/ui';
 
 const queryClient = new QueryClient({
@@ -23,34 +32,48 @@ function AuthGate() {
   const [initializing, setInitializing] = useState(true);
   const segments = useSegments();
   const router = useRouter();
+  const rootNavState = useRootNavigationState();
   const setBackendStatus = useUIStore((s) => s.setBackendStatus);
 
   useEffect(() => {
     let active = true;
 
-    if (!isSupabaseConfigured) {
-      setInitializing(false);
-    } else {
-      supabase.auth
-        .getSession()
-        .then(({ data }) => {
+    void (async () => {
+      await hydrateQueryCache(queryClient);
+
+      if (!isSupabaseConfigured) {
+        if (active) setInitializing(false);
+      } else {
+        try {
+          const { data } = await supabase.auth.getSession();
           if (active) {
             setSession(data.session);
             setInitializing(false);
           }
-        })
-        .catch(() => {
-          if (active) {
-            setInitializing(false);
+          if (data.session) {
+            void postSyncOpen(data.session.access_token).catch(() => {});
+            void registerPushTokenForSession();
+            const flushed = await flushOfflineTaskMutations();
+            if (flushed > 0) {
+              void queryClient.invalidateQueries({ queryKey: ['tasks'] });
+            }
           }
-        });
-    }
+        } catch {
+          if (active) setInitializing(false);
+        }
+      }
+    })();
 
     const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       if (active) {
         setSession(nextSession);
       }
     });
+
+    const unsubCache = queryClient.getQueryCache().subscribe(() => {
+      void persistQueryCache(queryClient);
+    });
+    const unsubNotifications = subscribeToNotificationActions();
 
     if (isBackendConfigured) {
       setBackendStatus('warming');
@@ -64,35 +87,40 @@ function AuthGate() {
     return () => {
       active = false;
       subscription.subscription.unsubscribe();
+      unsubCache();
+      unsubNotifications();
     };
   }, [setBackendStatus]);
 
   useEffect(() => {
-    if (initializing) return;
+    if (initializing || !rootNavState?.key) return;
 
-    const inAuthGroup = segments[0] === '(auth)';
+    const firstSegment = segments[0];
+    const inAuthGroup = firstSegment === '(auth)';
+    const atRoot = (segments as string[]).length === 0;
     if (!session && !inAuthGroup) {
       router.replace('/(auth)/login');
-    } else if (session && inAuthGroup) {
+    } else if (session && (inAuthGroup || atRoot)) {
       router.replace('/(tabs)/chat');
     }
-  }, [initializing, session, segments, router]);
-
-  if (initializing) {
-    return (
-      <View style={styles.loading}>
-        <ActivityIndicator size="large" color="#60A5FA" />
-      </View>
-    );
-  }
+  }, [initializing, rootNavState?.key, session, segments, router]);
 
   return (
-    <Stack
-      screenOptions={{
-        headerShown: false,
-        contentStyle: { backgroundColor: '#0B0D12' },
-      }}
-    />
+    <View style={styles.root}>
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: '#0B0D12' },
+        }}
+      />
+      {initializing ? (
+        <View style={styles.loadingOverlay}>
+          <ActivityIndicator size="large" color="#60A5FA" />
+        </View>
+      ) : null}
+      <ToastBanner />
+      <AppLockGate enabledForSession={Boolean(session)} />
+    </View>
   );
 }
 
@@ -106,10 +134,19 @@ export default function RootLayout() {
 }
 
 const styles = StyleSheet.create({
-  loading: {
+  root: {
     flex: 1,
+    backgroundColor: '#0B0D12',
+  },
+  loadingOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#0B0D12',
+    zIndex: 50,
   },
 });
