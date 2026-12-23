@@ -1,5 +1,7 @@
 """Tabs voice drafts, daily answers, and authenticated delivery."""
 
+import io
+import wave
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -33,6 +35,25 @@ def test_transcription_is_private_draft_only() -> None:
         assert db.tables["messages"] == []
         assert response.headers["cache-control"] == "no-store"
         assert client.post("/v1/chat/messages", headers=headers, content=audio).status_code == 413
+
+
+def test_android_pcm_draft_accepts_full_duration_but_not_corrupt_data() -> None:
+    client, db, secret, uid = _build_test_client()
+    headers = {**_auth_header(secret, uid), "Content-Type": "audio/wav"}
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as out:
+        out.setparams((1, 2, 16000, 0, "NONE", ""))
+        out.writeframes(bytes(45 * 32000))
+    clip = buffer.getvalue()
+    with client, respx.mock() as mock:
+        route = mock.post(GROQ_AUDIO_URL).respond(json={"text": "Review this."})
+        for invalid in (clip[:-2], clip[:20] + b"bad!" + clip[24:], clip + b"extra"):
+            assert client.post(VOICE_PATH, headers=headers, content=invalid).status_code == 422
+        assert not route.called
+        response = client.post(VOICE_PATH, headers=headers, content=clip)
+        assert response.json() == {"text": "Review this."}
+        assert b"voice.wav" in route.calls[0].request.content
+        assert db.tables["messages"] == []
 
 
 def test_voice_validation_and_sanitized_errors() -> None:

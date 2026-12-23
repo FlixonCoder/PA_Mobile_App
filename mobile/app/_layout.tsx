@@ -18,6 +18,7 @@ import {
   registerPushTokenForSession,
   subscribeToNotificationActions,
 } from '@/lib/notifications';
+import { nativeVoice } from '@/lib/nativeVoice';
 import { hydrateQueryCache, persistQueryCache } from '@/lib/queryPersistence';
 import { useUIStore } from '@/store/ui';
 
@@ -68,6 +69,10 @@ function AuthGate() {
     })();
 
     const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      if (!nextSession) {
+        nativeVoice?.stopSpeech();
+        nativeVoice?.disable();
+      }
       if (active) {
         setSession(nextSession);
       }

@@ -1,0 +1,24 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'expo.modules.tabsvoice'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.tabsvoice"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+    consumerProguardFiles 'consumer-rules.pro'
+  }
+  sourceSets.main {
+    assets.srcDir "runtime/assets"
+    jniLibs.srcDir "runtime/jni"
+  }
+}
+
+dependencies {
+  implementation files("runtime/classes.jar")
+}

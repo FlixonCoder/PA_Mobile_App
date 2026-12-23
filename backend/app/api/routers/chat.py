@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import struct
 import time
 from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime, timedelta
@@ -63,15 +64,42 @@ async def transcribe_voice(
     """CHAT-14. A transcript is an editable draft and cannot trigger any tools."""
     services.rate_limiter.check_and_record(user.user_id)
     mime = request.headers.get("content-type", "").split(";")[0].strip().lower()
-    extension = {"audio/mp4": "m4a", "audio/m4a": "m4a", "audio/webm": "webm"}.get(mime)
+    extension = {
+        "audio/mp4": "m4a",
+        "audio/m4a": "m4a",
+        "audio/webm": "webm",
+        "audio/wav": "wav",
+    }.get(mime)
     if not extension:
-        raise APIError(415, "VOICE_FORMAT", "Record an M4A or WebM clip.")
+        raise APIError(415, "VOICE_FORMAT", "Record a WAV, M4A or WebM clip.")
     audio = bytearray()
     async for chunk in request.stream():
         if len(audio) + len(chunk) > MAX_VOICE_BYTES:
             raise APIError(413, "VOICE_LONG", "Try a shorter recording.")
         audio.extend(chunk)
-    if extension == "webm":
+    if extension == "wav":
+        # Android sends canonical 16 kHz mono PCM. Reject compressed or truncated data.
+        valid = (
+            8044 <= len(audio) <= 44 + 45 * 32000
+            and len(audio) % 2 == 0
+            and audio[:44]
+            == struct.pack(
+                "<4sI8sIHHIIHH4sI",
+                b"RIFF",
+                len(audio) - 8,
+                b"WAVEfmt ",
+                16,
+                1,
+                1,
+                16000,
+                32000,
+                2,
+                16,
+                b"data",
+                len(audio) - 44,
+            )
+        )
+    elif extension == "webm":
         valid = audio.startswith(b"\x1a\x45\xdf\xa3")
     else:
         valid = audio[4:8] == b"ftyp"

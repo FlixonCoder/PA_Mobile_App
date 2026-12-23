@@ -145,6 +145,7 @@ export default function ChatScreen() {
   const [personaModalVisible, setPersonaModalVisible] = useState(false);
   const [inputText, setInputText] = useState('');
   const { width, height } = useWindowDimensions();
+  const [voiceSettings, setVoiceSettings] = useState(false);
   const voice = useVoice(inputText, setInputText);
   const { readReply } = voice;
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -448,6 +449,13 @@ export default function ChatScreen() {
           <View style={[styles.statusDot, { backgroundColor: status.color }]} accessibilityLabel={status.label} />
         </View>
         <View style={styles.controls}>
+          {voice.available && (
+            <Pressable accessibilityRole="button" accessibilityLabel="Hey Tabs voice settings"
+              style={styles.tool} onPress={() => setVoiceSettings(true)} disabled={voice.mode !== 'idle'}>
+              <Ionicons name={voice.wake === 'off' ? 'radio-outline' : 'radio'} size={21}
+                color={voice.wake === 'off' ? colors.textSecondary : colors.accent} />
+            </Pressable>
+          )}
           <Pressable accessibilityRole="switch" accessibilityState={{ checked: voice.autoRead }}
             accessibilityLabel="Read new replies aloud" style={styles.tool} onPress={voice.toggleRead}>
             <Ionicons name={voice.autoRead ? 'volume-high' : 'volume-mute-outline'} size={21}
@@ -641,6 +649,27 @@ export default function ChatScreen() {
           </View>
         ) : null}
 
+        {(voice.wake === 'ready' || voice.wake === 'command') && voice.mode === 'idle' && (
+          <View style={styles.wakeDraft}>
+            <Text style={styles.personaOptTitle} accessibilityLiveRegion="polite">
+              {voice.wake === 'ready' ? 'Voice draft ready' : 'Hey Tabs · Listening…'}
+            </Text>
+            <Text style={styles.metaItem}>
+              {voice.wake === 'ready' ? 'Transcribe with Groq or discard. Expires in 5 minutes.'
+                : 'Pause when you’ve finished speaking.'}
+            </Text>
+            <View style={styles.controls}>
+              <Pressable style={styles.cancel} onPress={() => void voice.finish(true, true)}>
+                <Text style={styles.personaTriggerText}>Discard</Text>
+              </Pressable>
+              {voice.wake === 'ready' && (
+                <Pressable style={styles.finish} onPress={() => void voice.finish(false, true)}>
+                  <Text style={styles.primaryModalBtnText}>Transcribe</Text>
+                </Pressable>
+              )}
+            </View>
+          </View>
+        )}
         {voice.mode !== 'idle' ? (
           <ScrollView contentContainerStyle={styles.voicePanel}>
             <Signal size={Math.min(width * 0.92, height * 0.46, 440)} listening={voice.mode === 'listening'} />
@@ -648,6 +677,11 @@ export default function ChatScreen() {
               {voice.mode === 'listening' ? 'Listening · 0:' + String(voice.seconds).padStart(2, '0')
                 : voice.mode === 'starting' ? 'Starting microphone…' : 'Transcribing…'}
             </Text>
+            {voice.available && voice.mode === 'listening' && (
+              <View style={styles.meter} accessibilityLabel="Microphone input level">
+                <View style={[styles.meterFill, { width: `${voice.level * 100}%` }]} />
+              </View>
+            )}
             <Text style={styles.voiceHint}>Groq transcribes your audio. Review before sending.</Text>
             <View style={styles.controls}>
               <Pressable style={styles.cancel} onPress={() => void voice.finish(true)} accessibilityRole="button">
@@ -710,6 +744,44 @@ export default function ChatScreen() {
           </View>
         )}
       </KeyboardAvoidingView>
+
+      <Modal visible={voiceSettings} transparent animationType="fade" onRequestClose={() => setVoiceSettings(false)}>
+        <Pressable style={styles.backdrop} onPress={() => setVoiceSettings(false)}>
+          <Pressable style={styles.modalCard} onPress={() => {}}>
+            <View style={styles.controls}>
+              <Ionicons name="radio" size={22} color={colors.accent} />
+              <Text style={[styles.modalTitle, styles.flex]}>Hey Tabs</Text>
+              <Pressable onPress={() => setVoiceSettings(false)} hitSlop={12} accessibilityLabel="Close">
+                <Ionicons name="close" size={22} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+            <Text style={styles.voiceDescription}>
+              Say “Hey Tabs”, wait for the beep, then speak for up to 15 seconds. Unlock and open chat to transcribe your draft with Groq.
+            </Text>
+            <Text style={styles.voiceDescription}>
+              Wake detection uses this phone’s mic even while locked. It uses extra battery. Stop it from the notification or here. Unused drafts expire after 5 minutes.
+            </Text>
+            <Pressable style={styles.personaOpt}
+              onPress={() => voice.speaking === 'preview' ? voice.silence() :
+                voice.speak('preview', 'Good evening. I’m Tabs, your personal assistant. What shall we tackle first?')}>
+              <Ionicons name={voice.speaking === 'preview' ? 'stop-circle' : 'play-circle'} color={colors.accent} size={26} />
+              <View style={styles.flex}>
+                <Text style={styles.personaOptTitle}>{voice.speaking === 'preview' ? 'Stop preview' : 'Preview voice'}</Text>
+                <Text style={styles.personaOptDesc}>Northern English · Piper · On device</Text>
+              </View>
+            </Pressable>
+            <Pressable style={styles.primaryModalBtn} onPress={() => {
+              voice.silence();
+              setVoiceSettings(false);
+              void voice.toggleWake();
+            }}>
+              <Text style={styles.primaryModalBtnText}>
+                {voice.wake === 'off' ? 'Enable Hey Tabs' : 'Turn off Hey Tabs'}
+              </Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       {/* Persona Picker Modal */}
       <Modal
@@ -908,6 +980,10 @@ const styles = StyleSheet.create({
   tool: { width: 40, height: 42, alignItems: 'center', justifyContent: 'center' },
   shortcuts: { gap: 8, paddingBottom: 12 },
   hidden: { display: 'none' },
+  wakeDraft: { padding: 16, gap: 10, backgroundColor: colors.surface, alignItems: 'center' },
+  meter: { marginTop: 14, width: 148, height: 5, borderRadius: 4, overflow: 'hidden', backgroundColor: colors.surfaceElevated },
+  meterFill: { height: 5, borderRadius: 4, backgroundColor: colors.accent },
+  voiceDescription: { color: colors.textSecondary, fontSize: 14, lineHeight: 21 },
   voicePanel: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 20, backgroundColor: colors.bg },
   voiceTitle: { marginTop: 10, color: colors.text, fontFamily: 'SpaceGrotesk', fontSize: 22, letterSpacing: -0.6 },
   voiceHint: { fontSize: 13, color: colors.textSecondary, textAlign: 'center', marginTop: 12, marginBottom: 28 },

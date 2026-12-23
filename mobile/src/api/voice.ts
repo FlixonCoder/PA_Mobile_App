@@ -25,7 +25,7 @@ export async function transcribeRecording(uri: string, signal: AbortSignal): Pro
     method: 'POST',
     headers: {
       Authorization: 'Bearer ' + data.session.access_token,
-      'Content-Type': web ? 'audio/webm' : 'audio/mp4',
+      'Content-Type': web ? 'audio/webm' : uri.endsWith('.wav') ? 'audio/wav' : 'audio/mp4',
     },
     signal, body,
   });
