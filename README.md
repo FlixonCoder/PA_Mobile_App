@@ -8,6 +8,10 @@ A private Android assistant built with Expo, FastAPI, Supabase and Groq. Your pl
 
 Tap the microphone or the animated orb. Speak for up to 45 seconds, tap **Finish**, then review your draft and send it. Cancel discards the recording. The speaker in the header toggles automatic read-aloud for this session. The smaller speaker beside a reply reads just that message.
 
+On Android, tap the **radio icon** beside the speaker to preview the voice or enable **Hey Tabs**. Allow the microphone and notifications. Wait for the listening notification, then lock the phone. Say “Hey Tabs”, wait for the beep at media volume, speak for up to 15 seconds and pause. Tap the notification and unlock. Choose **Transcribe** to send the audio to Groq or **Discard** to erase it. Check the text before sending. Detection pauses while a draft waits for review and resumes after review or five minutes.
+
+Use **Stop** in the notification or turn off Hey Tabs in chat. Detection uses extra battery. It stops when you sign out or dismiss the app from recents and must be enabled again after a reboot or process shutdown. Other apps using the microphone and manufacturer battery settings can interrupt listening.
+
 In an existing conversation, tap **+** for shortcuts. The greeting and orb appear in an empty thread. Use the persona menu to change how Tabs answers without starting over.
 
 | Ask Tabs | What happens |
@@ -50,9 +54,13 @@ python -m uvicorn app.main:app --reload
 
 In a second terminal run `Set-Location mobile`, `npm ci` and `npm start`. The web client uses port 8081 by default. Browser microphone access needs localhost or HTTPS.
 
+For a local native Android build, run `npm run prepare:voice` from `mobile` before `npx expo run:android`. EAS runs this automatically. The script verifies pinned SHA-256 hashes before unpacking the models and Android runtime. See [voice credits and licenses](mobile/modules/tabs-voice/NOTICE.md). Expo Go and the web app lack the custom Android service.
+
 ## Voice and planner behavior
 
-- Recording starts only on tap. The app requests microphone permission on demand. Finishing or reaching 45 seconds sends the clip to the authenticated `POST /v1/chat/transcribe` endpoint. It accepts M4A and WebM up to 2 MiB, uses the existing Groq key pool and returns text only. It does not store audio or run chat tools. The app cleans up its temporary recording after use. Read-aloud uses the device's speech engine.
+- Manual recording uses Android AudioRecord. The input bar reflects sound level. Finishing or reaching 45 seconds sends the clip to the authenticated `POST /v1/chat/transcribe` endpoint. It accepts mono 16 kHz PCM WAV, M4A and WebM up to 2 MiB and returns an editable transcript. The phone removes its temporary clip after the request. The backend uses Groq Whisper Large V3 Turbo and does not persist the recording or execute tools from the transcript.
+- The optional microphone foreground service runs Sherpa-ONNX keyword detection locally. It stores only the command after the cue in memory. A similar-sounding phrase may wake it. No command is uploaded automatically. The service does not unlock the phone or send a message.
+- Read-aloud uses the bundled Piper Northern English voice with system speech as a fallback. Wake detection pauses while Tabs reads a reply.
 - `/today` and `/free` use no chat model tokens. They still require the backend and Supabase. The calendar check uses the same daily, weekly, weekday and monthly recurrence expansion as reminders. It declines to infer availability from more than 100 candidate calendar rows. Free time reflects calendar events only.
 - Focused commands skip the classifier and use a smaller tool list. The updated default persona adds about 80 estimated prompt tokens to model-driven turns. Voice uses Groq's separate audio quota.
-- Existing low-risk creates can still apply immediately with Undo. Check the action card for the recorded time and status. A proposal still needs your confirmation. Tabs does not listen in the background or wake on a phrase.
+- Existing low-risk creates can still apply immediately with Undo. Check the action card for the recorded time and status. A proposal still needs your confirmation.
