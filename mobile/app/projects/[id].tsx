@@ -338,7 +338,7 @@ export default function ProjectDetailScreen() {
 
         {/* AI Project Actions (PROJ-09) */}
         <View style={styles.aiCard}>
-          <Text style={styles.sectionHeading}>Ask Pilot about this project</Text>
+          <Text style={styles.sectionHeading}>Ask Tabs about this project</Text>
           <View style={styles.pillRow}>
             {[
               { label: 'Ask', prefill: '' },

@@ -7,8 +7,10 @@ import { confirmAction, rejectAction, undoAction } from '@/api/chat';
 import { CHAT_MESSAGES_KEY } from '@/api/queries/chat';
 import { EVENTS_QUERY_KEY } from '@/api/queries/events';
 import { PROJECTS_QUERY_KEY } from '@/api/queries/projects';
+import { useTimezone } from '@/api/queries/profile';
 import { TASKS_QUERY_KEY } from '@/api/queries/tasks';
 import { supabase } from '@/api/supabase';
+import { actionTiming } from '@/lib/dates';
 import { useUIStore } from '@/store/ui';
 import { colors, radius, space } from '@/theme/tokens';
 import type { ActionCardData } from '@/types/db';
@@ -18,6 +20,8 @@ interface ActionCardProps {
 }
 
 export function ActionCard({ card }: ActionCardProps) {
+  const timezone = useTimezone();
+  const timing = actionTiming(card.args ?? {}, timezone);
   const queryClient = useQueryClient();
   const showToast = useUIStore((s) => s.showToast);
 
@@ -137,7 +141,7 @@ export function ActionCard({ card }: ActionCardProps) {
   return (
     <View style={styles.card}>
       <View style={styles.headerRow}>
-        <Text style={styles.toolBadge}>{card.tool}</Text>
+        <Text style={styles.toolBadge}>{card.tool.replace(/_/g, ' ').toUpperCase()}</Text>
         <Text
           style={[
             styles.statusBadge,
@@ -151,6 +155,7 @@ export function ActionCard({ card }: ActionCardProps) {
       </View>
 
       <Text style={styles.summary}>{card.summary}</Text>
+      {timing && <Text style={styles.notesPreview}>{timing} · {timezone}</Text>}
 
       {notesPreview ? (
         <Text style={styles.notesPreview} numberOfLines={3}>
@@ -160,7 +165,7 @@ export function ActionCard({ card }: ActionCardProps) {
 
       {card.tainted ? (
         <Text style={styles.warnText}>
-          Untrusted content in context — explicit confirmation required.
+          This suggestion uses outside information. Review it before confirming.
         </Text>
       ) : null}
 

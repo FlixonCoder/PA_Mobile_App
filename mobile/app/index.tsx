@@ -13,6 +13,6 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#0B0D12',
+    backgroundColor: '#070913',
   },
 });

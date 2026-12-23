@@ -81,6 +81,25 @@ export function formatDateTime(
   return `${dateStr}, ${formatTimeShort(input, timezone)}`;
 }
 
+/** Display the actual proposed times before a calendar or task action is accepted. */
+export function actionTiming(args: Record<string, unknown>, timezone: string): string | null {
+  function valid(raw: unknown): raw is string {
+    return typeof raw === 'string' && Number.isFinite(Date.parse(raw));
+  }
+  try {
+    const { start_at: start, end_at: end, due_at: due } = args;
+    if (valid(due)) return 'Due ' + formatDateTime(due, !!args.due_is_date_only, timezone);
+    if (!valid(start)) return valid(end) ? 'Ends ' + formatDateTime(end, false, timezone) : null;
+    if (args.all_day) return formatDateShort(start, timezone) + ' · All day';
+    const begins = formatDateTime(start, false, timezone);
+    if (!valid(end)) return 'Starts ' + begins;
+    const sameDay = toLocalDateKey(start, timezone) === toLocalDateKey(end, timezone);
+    return begins + ' – ' + (sameDay ? formatTimeShort(end, timezone) : formatDateTime(end, false, timezone));
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Compute UTC timestamp for a local YYYY-MM-DD + optional HH:MM in the target timezone.
  * Uses Intl.DateTimeFormat offset probing so it stays accurate without heavy timezone libs.

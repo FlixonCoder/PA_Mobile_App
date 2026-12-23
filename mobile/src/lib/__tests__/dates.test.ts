@@ -1,11 +1,21 @@
 /// <reference types="jest" />
 
 import {
+  actionTiming,
   getTaskGroup,
   localDateTimeToUtcIso,
   parseQuickAdd,
   toLocalDateKey,
 } from '@/lib/dates';
+
+it('shows the local time range and date-only deadlines on proposals', () => {
+  const zone = 'Asia/Kolkata';
+  const start_at = '2026-12-23T04:30:00Z';
+  expect(actionTiming({ start_at, end_at: '2026-12-23T05:00:00Z' }, zone))
+    .toContain('10:00 – 10:30');
+  expect(actionTiming({ due_at: start_at, due_is_date_only: true }, zone)).not.toContain('10:00');
+  expect(actionTiming({ start_at: 'unknown' }, zone)).toBeNull();
+});
 
 describe('dates & quick-add parser', () => {
   const ref = new Date('2026-12-16T08:00:00.000Z'); // 13:30 IST on Wed Dec 16, 2026

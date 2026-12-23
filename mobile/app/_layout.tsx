@@ -1,3 +1,5 @@
+import { SpaceGrotesk_700Bold } from '@expo-google-fonts/space-grotesk/700Bold';
+import { useFonts } from 'expo-font';
 import { Session } from '@supabase/supabase-js';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Stack, useRootNavigationState, useRouter, useSegments } from 'expo-router';
@@ -78,7 +80,7 @@ function AuthGate() {
 
     if (isBackendConfigured) {
       setBackendStatus('warming');
-      pingHealth()
+      pingHealth(65000)
         .then(() => setBackendStatus('online'))
         .catch(() => setBackendStatus('offline'));
     } else {
@@ -111,12 +113,12 @@ function AuthGate() {
       <Stack
         screenOptions={{
           headerShown: false,
-          contentStyle: { backgroundColor: '#09090B' },
+          contentStyle: { backgroundColor: '#070913' },
         }}
       />
       {initializing ? (
         <View style={styles.loadingOverlay}>
-          <ActivityIndicator size="large" color="#E5A93B" />
+          <ActivityIndicator size="large" color="#99C7FF" />
         </View>
       ) : null}
       <ToastBanner />
@@ -126,6 +128,8 @@ function AuthGate() {
 }
 
 export default function RootLayout() {
+  const [loaded, error] = useFonts({ SpaceGrotesk: SpaceGrotesk_700Bold });
+  if (!loaded && !error) return <View style={styles.root} />;
   return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
@@ -139,7 +143,7 @@ export default function RootLayout() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-    backgroundColor: '#09090B',
+    backgroundColor: '#070913',
   },
   loadingOverlay: {
     position: 'absolute',
@@ -149,7 +153,7 @@ const styles = StyleSheet.create({
     left: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#09090B',
+    backgroundColor: '#070913',
     zIndex: 50,
   },
 });

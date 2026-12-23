@@ -89,8 +89,8 @@ const styles = StyleSheet.create({
   },
   title: {
     color: colors.text,
-    fontSize: 20,
-    fontWeight: '700',
+    fontFamily: 'SpaceGrotesk',
+    fontSize: 23,
     letterSpacing: -0.35,
   },
   subtitle: {

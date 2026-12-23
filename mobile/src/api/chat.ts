@@ -1,3 +1,5 @@
+import { fetch as streamFetch } from 'expo/fetch';
+
 import { apiBaseUrl, isBackendConfigured } from '@/api/backend';
 import type { ActionCardData, NewsCardData, PersonaName, SourcesCardData } from '@/types/db';
 
@@ -125,7 +127,7 @@ export async function streamChatMessage(
     throw new Error('EXPO_PUBLIC_API_BASE_URL is not configured');
   }
 
-  const resp = await fetch(`${apiBaseUrl}/v1/chat/messages`, {
+  const resp = await streamFetch(`${apiBaseUrl}/v1/chat/messages`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -147,6 +149,12 @@ export async function streamChatMessage(
     throw new Error(errMessage);
   }
 
+  let ended = false;
+  const events: StreamHandlers = {
+    ...handlers,
+    onDone: (data) => { ended = true; handlers.onDone?.(data); },
+    onError: (error) => { ended = true; handlers.onError?.(error); },
+  };
   const reader = resp.body?.getReader();
   if (reader) {
     const decoder = new TextDecoder();
@@ -160,20 +168,22 @@ export async function streamChatMessage(
         const block = buffer.slice(0, sepIdx);
         const match = buffer.slice(sepIdx).match(/^\r?\n\r?\n/);
         buffer = buffer.slice(sepIdx + (match ? match[0].length : 2));
-        dispatchSseBlock(block, handlers);
+        dispatchSseBlock(block, events);
       }
     }
     if (buffer.trim()) {
-      dispatchSseBlock(buffer, handlers);
+      dispatchSseBlock(buffer, events);
     }
+    if (!ended) throw new Error("Reply interrupted. Retry to reconnect.");
     return;
   }
 
   // Fallback for runtimes without ReadableStream.getReader()
   const fullText = await resp.text();
   for (const block of fullText.split(/\r?\n\r?\n/)) {
-    if (block.trim()) dispatchSseBlock(block, handlers);
+    if (block.trim()) dispatchSseBlock(block, events);
   }
+  if (!ended) throw new Error("Reply interrupted. Retry to reconnect.");
 }
 
 export async function stopChatGeneration(accessToken: string): Promise<void> {

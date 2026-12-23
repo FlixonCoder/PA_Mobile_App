@@ -322,7 +322,7 @@ export default function SettingsScreen() {
       const serialized = JSON.stringify(payload, null, 2);
       try {
         await Share.share({
-          title: 'pilot-export.json',
+          title: 'tabs-export.json',
           message: serialized,
         });
       } catch {
@@ -355,7 +355,7 @@ export default function SettingsScreen() {
       await clearPersistedQueryCache();
       setDeleteConfirmText('');
       setShowDeleteConfirm(false);
-      showToast({ message: 'All Pilot data permanently deleted' });
+      showToast({ message: 'All Tabs data permanently deleted' });
     } catch (err) {
       showToast({ message: err instanceof Error ? err.message : 'Deletion failed' });
     } finally {

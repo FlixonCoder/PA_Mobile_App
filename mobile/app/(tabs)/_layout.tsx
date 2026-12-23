@@ -14,7 +14,7 @@ export default function TabsLayout() {
       screenOptions={{
         headerShown: false,
         tabBarHideOnKeyboard: true,
-        tabBarActiveTintColor: colors.text,
+        tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.textMuted,
         tabBarLabelStyle: {
           fontSize: 11,
@@ -25,7 +25,7 @@ export default function TabsLayout() {
           backgroundColor: colors.bgSubtle,
           borderTopWidth: StyleSheet.hairlineWidth,
           borderTopColor: colors.border,
-          height: 54 + bottomPad,
+          height: 58 + bottomPad,
           paddingTop: 6,
           paddingBottom: bottomPad,
         },
@@ -34,10 +34,10 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="chat"
         options={{
-          title: 'Assistant',
+          title: 'tabs',
           tabBarIcon: ({ color, focused, size }) => (
             <Ionicons
-              name={focused ? 'sparkles' : 'sparkles-outline'}
+              name={focused ? 'pulse' : 'pulse-outline'}
               size={size - 1}
               color={typeof color === 'string' ? color : colors.text}
             />
@@ -86,7 +86,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="more"
         options={{
-          title: 'Workspace',
+          title: 'More',
           tabBarIcon: ({ color, focused, size }) => (
             <Ionicons
               name={focused ? 'grid' : 'grid-outline'}

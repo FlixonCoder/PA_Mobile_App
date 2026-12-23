@@ -80,7 +80,7 @@ export async function promptBiometricUnlock(): Promise<boolean> {
   if (Platform.OS === 'web') return false;
   try {
     const result = await LocalAuthentication.authenticateAsync({
-      promptMessage: 'Unlock Pilot',
+      promptMessage: 'Unlock Tabs',
       fallbackLabel: 'Use passcode',
       disableDeviceFallback: false,
     });

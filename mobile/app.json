@@ -1,9 +1,12 @@
 {
   "expo": {
-    "name": "Pilot",
+    "name": "tabs",
     "slug": "pilot",
-    "scheme": "pilot",
-    "version": "1.0.0",
+    "scheme": [
+      "tabs",
+      "pilot"
+    ],
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -14,9 +17,8 @@
       "package": "com.pilot.assistant",
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
-        "backgroundColor": "#09090B",
+        "backgroundColor": "#070913",
         "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false
@@ -28,7 +30,14 @@
     "plugins": [
       "expo-router",
       "expo-secure-store",
-      "expo-notifications"
+      "expo-notifications",
+      [
+        "expo-audio",
+        {
+          "enableBackgroundPlayback": false,
+          "enableBackgroundRecording": false
+        }
+      ]
     ],
     "extra": {
       "router": {

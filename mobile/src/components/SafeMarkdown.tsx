@@ -1,3 +1,4 @@
+import { colors } from '@/theme/tokens';
 import React from 'react';
 import { Linking, StyleSheet, Text, View } from 'react-native';
 
@@ -288,34 +289,34 @@ const styles = StyleSheet.create({
   },
   inlineCode: {
     fontFamily: 'monospace',
-    backgroundColor: '#1C1C22',
-    color: '#E5A93B',
+    backgroundColor: colors.surfaceElevated,
+    color: colors.accent,
     fontSize: 13,
   },
   link: {
-    color: '#E5A93B',
+    color: colors.accent,
     textDecorationLine: 'underline',
   },
   h1: {
-    color: '#FAFAFA',
+    color: colors.text,
     fontSize: 19,
     fontWeight: '700',
     lineHeight: 26,
   },
   h2: {
-    color: '#FAFAFA',
+    color: colors.text,
     fontSize: 17,
     fontWeight: '700',
     lineHeight: 24,
   },
   h3: {
-    color: '#FAFAFA',
+    color: colors.text,
     fontSize: 15,
     fontWeight: '700',
     lineHeight: 22,
   },
   codeBlock: {
-    backgroundColor: '#111114',
+    backgroundColor: colors.bgSubtle,
     borderColor: 'rgba(255, 255, 255, 0.1)',
     borderWidth: 1,
     borderRadius: 10,
@@ -323,7 +324,7 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   codeLang: {
-    color: '#E5A93B',
+    color: colors.accent,
     fontSize: 11,
     fontWeight: '600',
   },
@@ -339,14 +340,14 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   bullet: {
-    color: '#E5A93B',
+    color: colors.accent,
     fontSize: 15,
     fontWeight: '700',
     lineHeight: 22,
   },
   listBody: {
     flex: 1,
-    color: '#FAFAFA',
+    color: colors.text,
     fontSize: 15,
     lineHeight: 22,
   },
@@ -362,11 +363,11 @@ const styles = StyleSheet.create({
     borderBottomColor: 'rgba(255, 255, 255, 0.08)',
   },
   tableHeaderRow: {
-    backgroundColor: '#1C1C22',
+    backgroundColor: colors.surfaceElevated,
   },
   tableHeaderCell: {
     flex: 1,
-    color: '#FAFAFA',
+    color: colors.text,
     fontSize: 12,
     fontWeight: '700',
     padding: 8,

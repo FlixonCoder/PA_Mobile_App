@@ -1,3 +1,4 @@
+import { colors } from '@/theme/tokens';
 import { useEffect, useRef, useState } from 'react';
 import {
   Linking,
@@ -433,7 +434,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   emptyHint: {
-    color: '#71717A',
+    color: colors.textMuted,
     fontSize: 13,
     paddingVertical: 12,
   },
@@ -451,13 +452,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   typeBadge: {
-    backgroundColor: '#1C1C22',
+    backgroundColor: colors.surfaceElevated,
     borderRadius: 6,
     paddingHorizontal: 8,
     paddingVertical: 3,
   },
   typeBadgeText: {
-    color: '#E5A93B',
+    color: colors.accent,
     fontSize: 10,
     fontWeight: '700',
   },
@@ -469,7 +470,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 2,
     borderRadius: 6,
-    backgroundColor: '#111114',
+    backgroundColor: colors.bgSubtle,
   },
   toolBtnText: {
     color: '#A1A1AA',
@@ -487,14 +488,14 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   prefixGlyph: {
-    color: '#E5A93B',
+    color: colors.accent,
     fontSize: 15,
     fontWeight: '700',
     paddingTop: 4,
   },
   input: {
     flex: 1,
-    color: '#FAFAFA',
+    color: colors.text,
     fontSize: 14,
     paddingVertical: 4,
     paddingHorizontal: 2,
@@ -513,7 +514,7 @@ const styles = StyleSheet.create({
   },
   quoteWrap: {
     borderLeftWidth: 2,
-    borderLeftColor: '#E5A93B',
+    borderLeftColor: colors.accent,
     paddingLeft: 10,
   },
   quoteInput: {
@@ -521,7 +522,7 @@ const styles = StyleSheet.create({
     color: '#A1A1AA',
   },
   calloutWrap: {
-    backgroundColor: 'rgba(229, 169, 59, 0.12)',
+    backgroundColor: colors.accentSoft,
     borderRadius: 8,
     padding: 8,
   },
@@ -535,7 +536,7 @@ const styles = StyleSheet.create({
     height: 20,
     borderRadius: 999,
     borderWidth: 1.5,
-    borderColor: '#E5A93B',
+    borderColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 4,
@@ -545,22 +546,22 @@ const styles = StyleSheet.create({
     borderColor: '#34D399',
   },
   todoMark: {
-    color: '#09090B',
+    color: colors.bg,
     fontSize: 12,
     fontWeight: '800',
   },
   todoDoneText: {
-    color: '#71717A',
+    color: colors.textMuted,
     textDecorationLine: 'line-through',
   },
   codeBox: {
-    backgroundColor: '#111114',
+    backgroundColor: colors.bgSubtle,
     borderRadius: 8,
     padding: 8,
     gap: 6,
   },
   codeLangInput: {
-    color: '#E5A93B',
+    color: colors.accent,
     fontSize: 11,
     fontWeight: '600',
   },
@@ -577,17 +578,17 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   linkUrlInput: {
-    color: '#E5A93B',
+    color: colors.accent,
     fontSize: 13,
   },
   openLinkBtn: {
-    backgroundColor: '#1C1C22',
+    backgroundColor: colors.surfaceElevated,
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 6,
   },
   openLinkText: {
-    color: '#FAFAFA',
+    color: colors.text,
     fontSize: 12,
     fontWeight: '600',
   },
@@ -601,7 +602,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   addBtnText: {
-    color: '#FAFAFA',
+    color: colors.text,
     fontSize: 14,
     fontWeight: '600',
   },

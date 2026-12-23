@@ -5,7 +5,7 @@ export default function AuthLayout() {
     <Stack
       screenOptions={{
         headerShown: false,
-        contentStyle: { backgroundColor: '#0B0D12' },
+        contentStyle: { backgroundColor: '#070913' },
       }}
     />
   );

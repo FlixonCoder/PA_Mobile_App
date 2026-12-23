@@ -1,52 +1,36 @@
-/**
- * Persistent chat outbox for cold-start / offline retries (CHAT-02, CHAT-04).
- */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { PersonaName } from '@/types/db';
-
-const OUTBOX_KEY = 'pilot.chat_outbox.v1';
 
 export interface OutboxMessage {
   client_msg_id: string;
   content: string;
   persona: PersonaName;
+  pinned_project_id: string | null;
   created_at: string;
   status: 'queued' | 'sending' | 'failed';
 }
 
-export async function loadOutbox(): Promise<OutboxMessage[]> {
-  try {
-    const raw = await AsyncStorage.getItem(OUTBOX_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as OutboxMessage[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
+const key = (owner: string) => 'tabs.outbox.v2.' + owner;
+let pending: Promise<void> = Promise.resolve();
+
+export async function loadOutbox(owner: string): Promise<OutboxMessage[]> {
+  const raw = await AsyncStorage.getItem(key(owner));
+  if (!raw) return [];
+  const items: OutboxMessage[] = JSON.parse(raw);
+  return items.map(item => item.status === 'sending' ? { ...item, status: 'failed' } : item);
 }
 
-export async function saveOutbox(items: OutboxMessage[]): Promise<void> {
-  if (items.length === 0) {
-    await AsyncStorage.removeItem(OUTBOX_KEY);
-  } else {
-    await AsyncStorage.setItem(OUTBOX_KEY, JSON.stringify(items));
-  }
-}
-
-export async function enqueueOutboxMessage(item: OutboxMessage): Promise<OutboxMessage[]> {
-  const current = await loadOutbox();
-  if (current.some((m) => m.client_msg_id === item.client_msg_id)) {
-    return current;
-  }
-  const next = [...current, item];
-  await saveOutbox(next);
-  return next;
-}
-
-export async function removeOutboxMessage(clientMsgId: string): Promise<OutboxMessage[]> {
-  const current = await loadOutbox();
-  const next = current.filter((m) => m.client_msg_id !== clientMsgId);
-  await saveOutbox(next);
-  return next;
+// Serialize read-modify-write across a send finishing and another draft being queued.
+export function updateOutbox(owner: string, id: string, item?: OutboxMessage) {
+  const result = pending.then(async () => {
+    const current = await loadOutbox(owner);
+    const next = current.filter(m => m.client_msg_id !== id);
+    if (item) next.push(item);
+    if (next.length) await AsyncStorage.setItem(key(owner), JSON.stringify(next));
+    else await AsyncStorage.removeItem(key(owner));
+    return next;
+  });
+  pending = result.then(() => {}, () => {});
+  return result;
 }

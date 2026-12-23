@@ -1,28 +1,23 @@
-/**
- * Pilot "Obsidian Instrument" Design System Tokens
- * Disciplined dark-mode palette, 4/8dp spatial rhythm, and WCAG AA contrast.
- */
-
 export const colors = {
-  bg: '#09090B',
-  bgSubtle: '#111114',
-  surface: '#16161A',
-  surfaceElevated: '#1C1C22',
-  surfacePressed: '#23232B',
+  bg: '#070913',
+  bgSubtle: '#0C101D',
+  surface: '#101625',
+  surfaceElevated: '#192137',
+  surfacePressed: '#202C46',
 
   border: 'rgba(255, 255, 255, 0.08)',
   borderStrong: 'rgba(255, 255, 255, 0.14)',
 
   text: '#FAFAFA',
-  textSecondary: '#A1A1AA',
-  textMuted: '#71717A',
+  textSecondary: '#AFBAD1',
+  textMuted: '#8693AF',
 
-  accent: '#E5A93B',
-  accentSoft: 'rgba(229, 169, 59, 0.14)',
-  accentBorder: 'rgba(229, 169, 59, 0.34)',
+  accent: '#99C7FF',
+  accentSoft: 'rgba(137, 184, 255, 0.14)',
+  accentBorder: 'rgba(137, 184, 255, 0.34)',
 
-  ctaBg: '#FAFAFA',
-  ctaText: '#09090B',
+  ctaBg: '#A7C8FF',
+  ctaText: '#081328',
 
   success: '#34D399',
   successSoft: 'rgba(52, 211, 153, 0.14)',
@@ -54,7 +49,8 @@ export const radius = {
 
 export const type = {
   title: {
-    fontSize: 20,
+    fontSize: 23,
+    fontFamily: 'SpaceGrotesk',
     fontWeight: '700' as const,
     letterSpacing: -0.35,
     color: colors.text,

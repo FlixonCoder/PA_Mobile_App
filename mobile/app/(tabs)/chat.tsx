@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useQueryClient } from '@tanstack/react-query';
+import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -9,10 +10,12 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 
 import { isBackendConfigured, pingHealth } from '@/api/backend';
@@ -35,12 +38,14 @@ import { supabase } from '@/api/supabase';
 import { ActionCard } from '@/components/ActionCard';
 import { SafeMarkdown } from '@/components/SafeMarkdown';
 import { SourcesCard } from '@/components/SourcesCard';
+import { Signal, Wordmark } from '@/components/Signal';
+import { useVoice } from '@/features/chat/useVoice';
+import { Welcome, prompts } from '@/features/chat/Welcome';
 import { ScreenShell } from '@/components/ui/ScreenShell';
 import {
-  enqueueOutboxMessage,
   loadOutbox,
   OutboxMessage,
-  removeOutboxMessage,
+  updateOutbox,
 } from '@/lib/chatOutbox';
 import { generateKeyBetween } from '@/lib/fractionalIndex';
 import { useUIStore } from '@/store/ui';
@@ -67,13 +72,6 @@ const PERSONA_LABEL_MAP: Record<PersonaName, string> = {
   critic: 'Critic',
   motivator: 'Motivator',
 };
-
-const QUICK_STARTERS = [
-  'Show my projects and priorities',
-  'What is on my calendar this week?',
-  'Summarize recent important mail',
-  'Find free 1-hour slots tomorrow',
-];
 
 const STATUS_META = {
   online: { color: colors.success, label: 'Online' },
@@ -116,10 +114,7 @@ function makeUuid(): string {
 
 async function copyTextSafe(text: string): Promise<boolean> {
   try {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
+    return await Clipboard.setStringAsync(text);
   } catch {
     // ignore clipboard failures on restricted web contexts
   }
@@ -149,6 +144,12 @@ export default function ChatScreen() {
   const [activePersona, setActivePersona] = useState<PersonaName>('assistant');
   const [personaModalVisible, setPersonaModalVisible] = useState(false);
   const [inputText, setInputText] = useState('');
+  const { width, height } = useWindowDimensions();
+  const voice = useVoice(inputText, setInputText);
+  const { readReply } = voice;
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [owner, setOwner] = useState('');
+  const [replyId, setReplyId] = useState('');
   const [pinnedProjectId, setPinnedProjectId] = useState<string | null>(null);
   const [outbox, setOutbox] = useState<OutboxMessage[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
@@ -181,8 +182,15 @@ export default function ChatScreen() {
   }, [convState?.active_persona]);
 
   useEffect(() => {
-    void loadOutbox().then(setOutbox);
-  }, []);
+    let live = true;
+    void supabase.auth.getSession().then(async ({ data }) => {
+      const id = data.session?.user.id;
+      if (!id) return;
+      const saved = await loadOutbox(id);
+      if (live) { setOwner(id); setOutbox(saved); }
+    }).catch(() => showToast({ message: 'Could not load unsent messages.' }));
+    return () => { live = false; abortCtrlRef.current?.abort(); };
+  }, [showToast]);
 
   const invalidateDashboardCaches = useCallback(() => {
     void Promise.all([
@@ -198,15 +206,14 @@ export default function ChatScreen() {
     async (item: OutboxMessage) => {
       const { data } = await supabase.auth.getSession();
       const token = data.session?.access_token;
-      if (!token) {
-        setOutbox((prev) =>
-          prev.map((m) =>
-            m.client_msg_id === item.client_msg_id ? { ...m, status: 'failed' } : m,
-          ),
-        );
+      if (!token || data.session?.user.id !== owner) {
+        setOutbox(await updateOutbox(owner, item.client_msg_id, { ...item, status: 'failed' }));
         return;
       }
 
+      let reply = '';
+      setReplyId('');
+      setOutbox(prev => prev.map(m => m.client_msg_id === item.client_msg_id ? { ...m, status: 'sending' } : m));
       const controller = new AbortController();
       abortCtrlRef.current = controller;
       setIsStreaming(true);
@@ -221,10 +228,11 @@ export default function ChatScreen() {
             client_msg_id: item.client_msg_id,
             content: item.content,
             persona: item.persona,
-            pinned_project_id: pinnedProjectId,
+            pinned_project_id: item.pinned_project_id,
           },
           {
             onMeta: (meta) => {
+              setReplyId(meta.message_id);
               setStreamingMeta({
                 persona: meta.persona,
                 model: meta.model,
@@ -233,6 +241,7 @@ export default function ChatScreen() {
               setBackendStatus(meta.degraded ? 'degraded' : 'online');
             },
             onToken: (delta) => {
+              reply += delta;
               setStreamingText((prev) => prev + delta);
             },
             onAction: (action) => {
@@ -255,6 +264,7 @@ export default function ChatScreen() {
               setStreamingCards((prev) => [...prev, card]);
             },
             onDone: (done) => {
+              if (!controller.signal.aborted && reply) readReply(done.message_id, reply);
               setBackendStatus(done.degraded ? 'degraded' : 'online');
               invalidateDashboardCaches();
             },
@@ -265,25 +275,16 @@ export default function ChatScreen() {
           controller.signal,
         );
 
-        const remaining = await removeOutboxMessage(item.client_msg_id);
-        setOutbox(remaining);
-        void queryClient.invalidateQueries({ queryKey: CHAT_MESSAGES_KEY });
+        await queryClient.invalidateQueries({ queryKey: CHAT_MESSAGES_KEY });
+        setOutbox(await updateOutbox(owner, item.client_msg_id));
         void queryClient.invalidateQueries({ queryKey: CONVERSATION_STATE_KEY });
       } catch (err) {
-        const isAbort = err instanceof Error && err.name === 'AbortError';
-        if (!isAbort) {
-          setOutbox((prev) =>
-            prev.map((m) =>
-              m.client_msg_id === item.client_msg_id ? { ...m, status: 'failed' } : m,
-            ),
-          );
-          if (err instanceof Error) {
-            showToast({ message: err.message });
-          }
-        } else {
-          const remaining = await removeOutboxMessage(item.client_msg_id);
-          setOutbox(remaining);
+        if (controller.signal.aborted) {
+          setOutbox(await updateOutbox(owner, item.client_msg_id));
           void queryClient.invalidateQueries({ queryKey: CHAT_MESSAGES_KEY });
+        } else {
+          setOutbox(await updateOutbox(owner, item.client_msg_id, { ...item, status: 'failed' }));
+          showToast({ message: err instanceof Error ? err.message : 'Could not reach Tabs.' });
         }
       } finally {
         abortCtrlRef.current = null;
@@ -293,7 +294,7 @@ export default function ChatScreen() {
         setStreamingMeta(null);
       }
     },
-    [invalidateDashboardCaches, pinnedProjectId, queryClient, setBackendStatus, showToast],
+    [invalidateDashboardCaches, owner, readReply, queryClient, setBackendStatus, showToast],
   );
 
   useEffect(() => {
@@ -309,38 +310,44 @@ export default function ChatScreen() {
   }, [backendStatus, outbox, isStreaming, dispatchOutboxItem]);
 
   useEffect(() => {
-    if (backendStatus !== 'warming' || !isBackendConfigured) return undefined;
+    if ((backendStatus !== 'warming' && backendStatus !== 'offline') || !isBackendConfigured) return;
+    if (backendStatus === 'offline' && !outbox.some(m => m.status === 'queued')) return;
     const timer = setInterval(() => {
-      void pingHealth(5000)
-        .then(() => setBackendStatus('online'))
-        .catch(() => {});
+      void pingHealth(4800).then(() => setBackendStatus('online')).catch(() => {});
     }, 5000);
     return () => clearInterval(timer);
-  }, [backendStatus, setBackendStatus]);
+  }, [backendStatus, outbox, setBackendStatus]);
 
+  const adding = useRef(false);
   async function handleSend(overrideText?: string) {
     const trimmed = (overrideText ?? inputText).trim();
-    if (!trimmed || isStreaming) return;
-
+    if (!trimmed || isStreaming || adding.current || voice.mode !== 'idle') return;
+    if (!owner || !isBackendConfigured) {
+      showToast({ message: owner ? 'Connect the backend to send messages.' : 'Waiting for your session.' });
+      return;
+    }
+    adding.current = true;
+    voice.silence();
+    setShowShortcuts(false);
     const item: OutboxMessage = {
       client_msg_id: makeUuid(),
       content: trimmed,
       persona: activePersona,
+      pinned_project_id: pinnedProjectId,
       created_at: new Date().toISOString(),
-      status: backendStatus === 'warming' ? 'queued' : 'sending',
+      status: 'queued',
     };
-
-    if (!overrideText) {
-      setInputText('');
+    try {
+      setOutbox(await updateOutbox(owner, item.client_msg_id, item));
+      if (!overrideText) setInputText(current => current === inputText ? '' : current);
+      if (backendStatus === 'warming' || backendStatus === 'offline') {
+        showToast({ message: 'Queued. Tabs will send this when connected.' });
+      }
+    } catch {
+      showToast({ message: 'Could not save this message. Please try again.' });
+    } finally {
+      adding.current = false;
     }
-    const nextOutbox = await enqueueOutboxMessage(item);
-    setOutbox(nextOutbox);
-
-    if (backendStatus === 'warming') {
-      showToast({ message: 'Assistant waking — message queued and will send shortly.' });
-      return;
-    }
-    await dispatchOutboxItem(item);
   }
 
   async function handleStop() {
@@ -355,17 +362,18 @@ export default function ChatScreen() {
   async function handleSelectPersona(nextPersona: PersonaName) {
     setPersonaModalVisible(false);
     if (nextPersona === activePersona) return;
+    const previousPersona = activePersona;
     setActivePersona(nextPersona);
 
     const { data } = await supabase.auth.getSession();
     const token = data.session?.access_token;
-    if (!token || !isBackendConfigured) return;
-
     try {
+      if (!token || !isBackendConfigured) throw new Error('Connect to switch personas.');
       await updatePersona(token, nextPersona);
       void queryClient.invalidateQueries({ queryKey: CHAT_MESSAGES_KEY });
       void queryClient.invalidateQueries({ queryKey: CONVERSATION_STATE_KEY });
     } catch (err) {
+      setActivePersona(previousPersona);
       showToast({
         message: err instanceof Error ? err.message : 'Failed to switch persona',
       });
@@ -405,13 +413,15 @@ export default function ChatScreen() {
     }
 
     const pendingOutbox = [...outbox]
-      .filter((o) => !dbClientMsgIds.has(o.client_msg_id))
+      .filter((o) => o.status === 'failed' || !dbClientMsgIds.has(o.client_msg_id))
       .reverse();
     for (const o of pendingOutbox) {
       rows.push({ kind: 'outbox', key: `outbox-${o.client_msg_id}`, outbox: o });
     }
 
     for (const msg of dbMessages) {
+      if (isStreaming && (msg.id === replyId || msg.status === 'streaming')) continue;
+      if (msg.client_msg_id && outbox.some(o => o.status === 'failed' && o.client_msg_id === msg.client_msg_id)) continue;
       rows.push({ kind: 'db', key: msg.id, msg });
     }
     return rows;
@@ -419,6 +429,7 @@ export default function ChatScreen() {
     isStreaming,
     streamingMeta,
     streamingText,
+    replyId,
     streamingCards,
     outbox,
     dbClientMsgIds,
@@ -431,28 +442,36 @@ export default function ChatScreen() {
 
   return (
     <ScreenShell edges={['top', 'left', 'right']}>
-      {/* Top Bar — guaranteed below status bar */}
       <View style={styles.header}>
-        <Pressable
-          style={({ pressed }) => [styles.personaTrigger, pressed && styles.pressedSurface]}
-          onPress={() => setPersonaModalVisible(true)}
-        >
-          <Ionicons name={currentPersonaOpt.icon} size={15} color={colors.accent} />
-          <Text style={styles.personaTriggerText}>{currentPersonaOpt.label}</Text>
-          <Ionicons name="chevron-down" size={14} color={colors.textMuted} />
-        </Pressable>
-
-        <View style={styles.statusPill}>
-          <View style={[styles.statusDot, { backgroundColor: status.color }]} />
-          <Text style={styles.statusText}>{status.label}</Text>
+        <View style={styles.brand}>
+          <Wordmark size={26} />
+          <View style={[styles.statusDot, { backgroundColor: status.color }]} accessibilityLabel={status.label} />
+        </View>
+        <View style={styles.controls}>
+          <Pressable accessibilityRole="switch" accessibilityState={{ checked: voice.autoRead }}
+            accessibilityLabel="Read new replies aloud" style={styles.tool} onPress={voice.toggleRead}>
+            <Ionicons name={voice.autoRead ? 'volume-high' : 'volume-mute-outline'} size={21}
+              color={voice.autoRead ? colors.accent : colors.textSecondary} />
+          </Pressable>
+          <Pressable style={styles.personaTrigger} onPress={() => setPersonaModalVisible(true)}
+            accessibilityRole="button" accessibilityLabel="Change persona">
+            <Ionicons name={currentPersonaOpt.icon} size={15} color={colors.accent} />
+            <Text style={styles.personaTriggerText}>{currentPersonaOpt.label}</Text>
+            <Ionicons name="chevron-down" size={14} color={colors.textMuted} />
+          </Pressable>
         </View>
       </View>
 
+      {backendStatus === 'offline' || backendStatus === 'degraded' ? (
+        <Pressable style={styles.noticeBar} onPress={() => setBackendStatus('warming')}>
+          <Text style={styles.noticeText}>{backendStatus === 'offline' ? 'Offline' : 'Using a fallback model'} · Tap to reconnect</Text>
+        </Pressable>
+      ) : null}
       {backendStatus === 'warming' ? (
         <View style={styles.noticeBar}>
           <ActivityIndicator size="small" color={colors.warning} />
           <Text style={styles.noticeText}>
-            Waking server (~30s). Tasks, Calendar & Projects work immediately.
+            Waking Tabs. You can still use your planner.
           </Text>
         </View>
       ) : null}
@@ -468,15 +487,16 @@ export default function ChatScreen() {
 
       <KeyboardAvoidingView
         style={styles.flex}
-        behavior="padding"
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         keyboardVerticalOffset={Platform.OS === 'ios' ? 60 : 0}
       >
         <FlatList
-          inverted
+          style={voice.mode !== 'idle' && styles.hidden}
+          inverted={listRows.length > 0}
           keyboardShouldPersistTaps="handled"
           data={listRows}
           keyExtractor={(item) => item.key}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={[styles.listContent, !listRows.length && styles.emptyBox]}
           onEndReached={() => {
             if (hasNextPage && !isFetchingNextPage) {
               void fetchNextPage();
@@ -488,38 +508,15 @@ export default function ChatScreen() {
               <ActivityIndicator style={styles.loader} color={colors.accent} />
             ) : undefined
           }
-          ListEmptyComponent={
-            !isLoading ? (
-              <View style={styles.emptyBox}>
-                <View style={styles.brandGlyph}>
-                  <Ionicons name="sparkles" size={22} color={colors.accent} />
-                </View>
-                <Text style={styles.emptyTitle}>Pilot Assistant</Text>
-                <Text style={styles.emptyCopy}>
-                  Full access to your tasks, calendar, projects, memory, and mail.
-                </Text>
-                <View style={styles.startersWrap}>
-                  {QUICK_STARTERS.map((prompt) => (
-                    <Pressable
-                      key={prompt}
-                      style={({ pressed }) => [styles.starterChip, pressed && styles.pressedSurface]}
-                      onPress={() => void handleSend(prompt)}
-                    >
-                      <Text style={styles.starterText}>{prompt}</Text>
-                      <Ionicons name="arrow-forward" size={13} color={colors.textMuted} />
-                    </Pressable>
-                  ))}
-                </View>
-              </View>
-            ) : undefined
-          }
+          ListEmptyComponent={!isLoading && voice.mode === 'idle'
+            ? <Welcome send={handleSend} listen={voice.start} /> : undefined}
           renderItem={({ item }) => {
             if (item.kind === 'streaming') {
               return (
                 <View style={styles.assistantTurn}>
                   <View style={styles.assistantHeader}>
                     <Text style={styles.roleTag}>
-                      {PERSONA_LABEL_MAP[item.persona]} · {item.tier}
+                      tabs{item.persona !== 'assistant' ? ' · ' + PERSONA_LABEL_MAP[item.persona] : ''}
                     </Text>
                   </View>
                   <SafeMarkdown content={item.content} />
@@ -548,7 +545,11 @@ export default function ChatScreen() {
                           : 'Sending...'}
                     </Text>
                     {o.status === 'failed' ? (
-                      <Pressable onPress={() => void dispatchOutboxItem(o)} hitSlop={8}>
+                      <Pressable disabled={isStreaming || sendingOutboxRef.current} onPress={() => {
+                        if (sendingOutboxRef.current) return;
+                        sendingOutboxRef.current = true;
+                        void dispatchOutboxItem(o).finally(() => { sendingOutboxRef.current = false; });
+                      }} hitSlop={8}>
                         <Text style={styles.retryText}>Retry</Text>
                       </Pressable>
                     ) : null}
@@ -584,14 +585,19 @@ export default function ChatScreen() {
                 style={styles.assistantTurn}
                 onLongPress={() => setSelectedMsgMeta(m)}
               >
-                {m.persona ? (
-                  <View style={styles.assistantHeader}>
-                    <Text style={styles.roleTag}>
-                      {PERSONA_LABEL_MAP[m.persona]}
-                      {m.status === 'streaming' ? ' · streaming' : ''}
-                    </Text>
-                  </View>
-                ) : null}
+                <View style={styles.assistantHeader}>
+                  <Text style={styles.roleTag}>
+                    tabs{m.persona && m.persona !== 'assistant' ? ' · ' + PERSONA_LABEL_MAP[m.persona] : ''}
+                  </Text>
+                  {m.status === 'complete' && !!m.content && (
+                    <Pressable accessibilityRole="button" hitSlop={9}
+                      accessibilityLabel={voice.speaking === m.id ? 'Stop reading' : 'Read aloud'}
+                      onPress={() => voice.speaking === m.id ? voice.silence() : voice.speak(m.id, m.content)}>
+                      <Ionicons name={voice.speaking === m.id ? 'stop-circle' : 'volume-medium-outline'}
+                        size={17} color={voice.speaking === m.id ? colors.accent : colors.textMuted} />
+                    </Pressable>
+                  )}
+                </View>
                 <SafeMarkdown content={m.content} />
                 {Array.isArray(m.cards)
                   ? m.cards.map((card, idx) => {
@@ -635,43 +641,74 @@ export default function ChatScreen() {
           </View>
         ) : null}
 
-        {/* Floating Obsidian Composer Dock */}
-        <View style={styles.composerOuter}>
-          <View style={styles.composerPill}>
-            <TextInput
-              style={styles.input}
-              value={inputText}
-              onChangeText={setInputText}
-              placeholder={`Message ${PERSONA_LABEL_MAP[activePersona]}...`}
-              placeholderTextColor={colors.textMuted}
-              multiline
-              maxLength={4000}
-              editable={!isStreaming}
-            />
-            {isStreaming ? (
-              <Pressable
-                style={styles.stopBtn}
-                onPress={() => void handleStop()}
-                accessibilityLabel="Stop generation"
-              >
-                <Ionicons name="stop" size={16} color={colors.danger} />
+        {voice.mode !== 'idle' ? (
+          <ScrollView contentContainerStyle={styles.voicePanel}>
+            <Signal size={Math.min(width * 0.92, height * 0.46, 440)} listening={voice.mode === 'listening'} />
+            <Text style={styles.voiceTitle} accessibilityLiveRegion="polite">
+              {voice.mode === 'listening' ? 'Listening · 0:' + String(voice.seconds).padStart(2, '0')
+                : voice.mode === 'starting' ? 'Starting microphone…' : 'Transcribing…'}
+            </Text>
+            <Text style={styles.voiceHint}>Groq transcribes your audio. Review before sending.</Text>
+            <View style={styles.controls}>
+              <Pressable style={styles.cancel} onPress={() => void voice.finish(true)} accessibilityRole="button">
+                <Text style={styles.personaTriggerText}>Cancel</Text>
               </Pressable>
-            ) : (
-              <Pressable
-                style={[styles.sendBtn, !inputText.trim() && styles.sendBtnDisabled]}
-                onPress={() => void handleSend()}
-                disabled={!inputText.trim()}
-                accessibilityLabel="Send message"
-              >
-                <Ionicons
-                  name="arrow-up"
-                  size={18}
-                  color={inputText.trim() ? colors.ctaText : colors.textMuted}
-                />
-              </Pressable>
+              {voice.mode === 'listening' && (
+                <Pressable style={styles.finish} onPress={() => void voice.finish()} accessibilityRole="button">
+                  <Ionicons name="stop" size={15} color={colors.ctaText} />
+                  <Text style={styles.primaryModalBtnText}>Finish</Text>
+                </Pressable>
+              )}
+            </View>
+          </ScrollView>
+        ) : (
+          <View style={styles.composerOuter}>
+            {showShortcuts && !isStreaming && (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled" contentContainerStyle={styles.shortcuts}>
+                {prompts.map(p => (
+                  <Pressable key={p.label} style={styles.personaTrigger} onPress={() => void handleSend(p.text)}>
+                    <Ionicons name={p.icon} size={16} color={p.tint} />
+                    <Text style={styles.personaTriggerText}>{p.label}</Text>
+                  </Pressable>
+                ))}
+                <Pressable style={styles.personaTrigger} onPress={() => void handleSend('/help')}>
+                  <Text style={styles.personaTriggerText}>All commands</Text>
+                </Pressable>
+              </ScrollView>
             )}
+            <View style={styles.composerPill}>
+              <Pressable style={styles.tool} accessibilityLabel="Shortcuts" accessibilityRole="button"
+                disabled={isStreaming} onPress={() => setShowShortcuts(!showShortcuts)}>
+                <Ionicons name={showShortcuts ? 'close' : 'add'} size={25} color={colors.textSecondary} />
+              </Pressable>
+              <TextInput
+                style={styles.input} value={inputText} onChangeText={setInputText}
+                accessibilityLabel="Message tabs" placeholder="Ask tabs anything"
+                placeholderTextColor={colors.textMuted} multiline maxLength={4000}
+                numberOfLines={Platform.OS === 'web' ? Math.min(4, inputText.split('\n').length) : undefined}
+              />
+              {isStreaming ? (
+                <Pressable style={styles.stopBtn} onPress={() => void handleStop()} accessibilityLabel="Stop generation">
+                  <Ionicons name="stop" size={16} color={colors.danger} />
+                </Pressable>
+              ) : (
+                <>
+                  <Pressable accessibilityLabel="Start voice input" accessibilityRole="button" onPress={voice.start}
+                    style={inputText.trim() ? styles.tool : styles.sendBtn}>
+                    <Ionicons name="mic" size={21} color={inputText.trim() ? colors.accent : colors.ctaText} />
+                  </Pressable>
+                  {!!inputText.trim() && (
+                    <Pressable style={styles.sendBtn} onPress={() => void handleSend()}
+                      accessibilityLabel="Send message" accessibilityRole="button">
+                      <Ionicons name="arrow-up" size={22} color={colors.ctaText} />
+                    </Pressable>
+                  )}
+                </>
+              )}
+            </View>
           </View>
-        </View>
+        )}
       </KeyboardAvoidingView>
 
       {/* Persona Picker Modal */}
@@ -686,7 +723,7 @@ export default function ChatScreen() {
           onPress={() => setPersonaModalVisible(false)}
         >
           <Pressable style={styles.modalCard} onPress={() => {}}>
-            <Text style={styles.modalTitle}>Voice & Persona</Text>
+            <Text style={styles.modalTitle}>Choose a persona</Text>
             {PERSONA_OPTIONS.map((opt) => {
               const selected = activePersona === opt.id;
               return (
@@ -806,13 +843,14 @@ export default function ChatScreen() {
                         ? String(existingBlocks[0].position)
                         : null;
                     const nextPos = generateKeyBetween(lastPos, null);
-                    await supabase.from('project_blocks').insert({
+                    const { error } = await supabase.from('project_blocks').insert({
                       project_id: proj.id,
                       user_id: uid,
                       position: nextPos,
                       type: 'callout',
                       content: { text: msg.content },
                     });
+                    if (error) { showToast({ message: 'Could not save this note.' }); return; }
                     void queryClient.invalidateQueries({
                       queryKey: projectBlocksQueryKey(proj.id),
                     });
@@ -835,7 +873,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   header: {
-    minHeight: 54,
+    width: '100%', maxWidth: 820, alignSelf: 'center',
+    minHeight: 62,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -864,26 +903,20 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
   },
-  statusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: radius.pill,
-    backgroundColor: colors.bgSubtle,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-  },
+  controls: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  brand: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  tool: { width: 40, height: 42, alignItems: 'center', justifyContent: 'center' },
+  shortcuts: { gap: 8, paddingBottom: 12 },
+  hidden: { display: 'none' },
+  voicePanel: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 20, backgroundColor: colors.bg },
+  voiceTitle: { marginTop: 10, color: colors.text, fontFamily: 'SpaceGrotesk', fontSize: 22, letterSpacing: -0.6 },
+  voiceHint: { fontSize: 13, color: colors.textSecondary, textAlign: 'center', marginTop: 12, marginBottom: 28 },
+  cancel: { paddingHorizontal: 25, paddingVertical: 16, borderRadius: 24, backgroundColor: colors.surfaceElevated },
+  finish: { flexDirection: 'row', gap: 6, paddingHorizontal: 25, paddingVertical: 16, alignItems: 'center', borderRadius: 24, backgroundColor: colors.ctaBg },
   statusDot: {
     width: 7,
     height: 7,
     borderRadius: 4,
-  },
-  statusText: {
-    color: colors.textSecondary,
-    fontSize: 12,
-    fontWeight: '500',
   },
   noticeBar: {
     flexDirection: 'row',
@@ -916,6 +949,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   listContent: {
+    maxWidth: 820, width: '100%', alignSelf: 'center',
     paddingHorizontal: space.lg,
     paddingTop: space.md,
     paddingBottom: space.lg,
@@ -924,63 +958,13 @@ const styles = StyleSheet.create({
   loader: {
     paddingVertical: space.md,
   },
-  emptyBox: {
-    alignItems: 'center',
-    paddingVertical: 36,
-    paddingHorizontal: space.md,
-  },
-  brandGlyph: {
-    width: 48,
-    height: 48,
-    borderRadius: radius.pill,
-    backgroundColor: colors.accentSoft,
-    borderWidth: 1,
-    borderColor: colors.accentBorder,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: space.md,
-  },
-  emptyTitle: {
-    color: colors.text,
-    fontSize: 20,
-    fontWeight: '700',
-    letterSpacing: -0.35,
-    marginBottom: space.xs,
-  },
-  emptyCopy: {
-    color: colors.textSecondary,
-    fontSize: 14,
-    textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: space.lg,
-    maxWidth: 300,
-  },
-  startersWrap: {
-    width: '100%',
-    gap: space.sm,
-  },
-  starterChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: colors.surface,
-    borderColor: colors.border,
-    borderWidth: 1,
-    borderRadius: radius.md,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  starterText: {
-    color: colors.text,
-    fontSize: 13,
-    fontWeight: '500',
-  },
+  emptyBox: { flexGrow: 1, justifyContent: 'center' },
   userBubble: {
     alignSelf: 'flex-end',
     maxWidth: '84%',
-    backgroundColor: colors.surfaceElevated,
+    backgroundColor: '#1D304C',
     borderWidth: 1,
-    borderColor: colors.borderStrong,
+    borderColor: colors.accentBorder,
     borderRadius: 18,
     borderBottomRightRadius: 6,
     paddingHorizontal: 14,
@@ -1017,13 +1001,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
-  roleTag: {
-    color: colors.accent,
-    fontSize: 11,
-    fontWeight: '700',
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
-  },
+  roleTag: { color: colors.accent, fontSize: 16, fontFamily: 'SpaceGrotesk', letterSpacing: -0.35 },
   dividerRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1063,12 +1041,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   composerOuter: {
-    paddingHorizontal: space.md,
-    paddingTop: space.sm,
-    paddingBottom: space.md,
-    backgroundColor: colors.bg,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
+    maxWidth: 820, alignSelf: 'center', width: '100%', padding: 12,
   },
   composerPill: {
     flexDirection: 'row',
@@ -1077,29 +1050,27 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderColor: colors.borderStrong,
     borderWidth: 1,
-    borderRadius: 22,
-    paddingLeft: 16,
+    borderRadius: 28,
+    paddingLeft: 6,
     paddingRight: 6,
     paddingVertical: 6,
   },
   input: {
     flex: 1,
     maxHeight: 120,
-    minHeight: 36,
+    minHeight: 42,
     color: colors.text,
-    fontSize: 15,
-    paddingVertical: 7,
+    fontSize: 16,
+    paddingVertical: 10,
+    outlineWidth: 0,
   },
   sendBtn: {
-    width: 36,
-    height: 36,
+    width: 42,
+    height: 42,
     borderRadius: radius.pill,
     backgroundColor: colors.ctaBg,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  sendBtnDisabled: {
-    backgroundColor: colors.surfaceElevated,
   },
   stopBtn: {
     width: 36,
@@ -1118,6 +1089,7 @@ const styles = StyleSheet.create({
     padding: 20,
   },
   modalCard: {
+    width: '100%', maxWidth: 440, alignSelf: 'center',
     backgroundColor: colors.surface,
     borderColor: colors.borderStrong,
     borderWidth: 1,

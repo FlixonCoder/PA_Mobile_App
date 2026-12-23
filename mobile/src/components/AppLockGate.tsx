@@ -118,7 +118,7 @@ export function AppLockGate({ enabledForSession }: AppLockGateProps) {
   return (
     <View style={styles.overlay}>
       <View style={styles.card}>
-        <Text style={styles.brand}>PILOT LOCKED</Text>
+        <Text style={styles.brand}>TABS LOCKED</Text>
         <Text style={styles.title}>Unlock Assistant</Text>
         <Text style={styles.subtitle}>
           Session protected. Unlock with biometrics or your 4-digit PIN.
