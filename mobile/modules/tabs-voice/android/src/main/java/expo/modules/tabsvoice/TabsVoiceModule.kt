@@ -17,8 +17,12 @@ class TabsVoiceModule : Module() {
         Function("muteWake") { value: Boolean -> VoiceEngine.muted = value }
         Function("stopSpeech") { TabsSpeaker.stop() }
         AsyncFunction("speak") { text: String, promise: Promise ->
-            TabsSpeaker.speak(context, text, promise)
+            TabsSpeaker.speak(context, text) { ok -> promise.resolve(ok) }
         }
+        AsyncFunction("voices") { promise: Promise ->
+            TabsSpeaker.options(context) { options -> promise.resolve(options) }
+        }
+        Function("chooseVoice") { id: String -> TabsSpeaker.choose(context, id) }
         AsyncFunction("start") { VoiceEngine.start(context) }
         AsyncFunction("finish") { wake: Boolean, cancel: Boolean ->
             val ctx = context
@@ -30,13 +34,15 @@ class TabsVoiceModule : Module() {
             }
             VoiceEngine.take(wake, cancel)?.let { VoiceEngine.save(ctx, it) }
         }
-        AsyncFunction("enable") {
+        AsyncFunction("enable") { base: String, token: String ->
             val ctx = context
             val manager = ctx.getSystemService(NotificationManager::class.java)
             check(manager.areNotificationsEnabled() && (Build.VERSION.SDK_INT < 26 ||
                 manager.getNotificationChannel(WakeService.CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE)) {
                 "Enable Tabs notifications in Settings to use Hey Tabs."
             }
+            check(token.isEmpty() || base.startsWith("https://"))
+            VoiceEngine.configure(base, token)
             val intent = Intent(ctx, WakeService::class.java)
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent)
             else ctx.startService(intent)

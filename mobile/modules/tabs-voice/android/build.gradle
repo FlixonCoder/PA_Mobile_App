@@ -14,7 +14,7 @@ android {
     consumerProguardFiles 'consumer-rules.pro'
   }
   sourceSets.main {
-    assets.srcDir "runtime/assets"
+    assets.srcDir "runtime/wakeAssets"
     jniLibs.srcDir "runtime/jni"
   }
 }

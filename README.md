@@ -8,9 +8,12 @@ A private Android assistant built with Expo, FastAPI, Supabase and Groq. Your pl
 
 Tap the microphone or the animated orb. Speak for up to 45 seconds, tap **Finish**, then review your draft and send it. Cancel discards the recording. The speaker in the header toggles automatic read-aloud for this session. The smaller speaker beside a reply reads just that message.
 
-On Android, tap the **radio icon** beside the speaker to preview the voice or enable **Hey Tabs**. Allow the microphone and notifications. Wait for the listening notification, then lock the phone. Say “Hey Tabs”, wait for the beep at media volume, speak for up to 15 seconds and pause. Tap the notification and unlock. Choose **Transcribe** to send the audio to Groq or **Discard** to erase it. Check the text before sending. Detection pauses while a draft waits for review and resumes after review or five minutes.
+On Android, tap the **radio icon** beside the speaker. Preview the voice with Play. Use the arrows to audition and save another installed English voice. Choose one of two listening modes.
 
-Use **Stop** in the notification or turn off Hey Tabs in chat. Detection uses extra battery. It stops when you sign out or dismiss the app from recents and must be enabled again after a reboot or process shutdown. Other apps using the microphone and manufacturer battery settings can interrupt listening.
+- **Enable hands-free answers** starts a session for up to 24 hours. Keep Tabs open until the notification shows listening. Lock the phone, say “Hey Tabs”, wait for the beep, ask a question and pause. Tabs automatically sends up to 15 seconds of audio for transcription and a short answer, speaks at media volume and returns to listening. Repeat the wake phrase for the next question.
+- **Use draft review instead** holds the clip in memory for five minutes. Open chat and unlock, then choose **Transcribe** or **Discard**. You can review the transcript before sending to the normal assistant.
+
+Anyone nearby can trigger the wake phrase, including by accident. Hands-free mode has no account tools, chat history or memory. The answers are audible to bystanders. Use **Stop** in the notification to turn off listening. Detection uses extra battery. It stops when you sign out or dismiss the app from recents and must be enabled again after a reboot or process shutdown. Other apps using the microphone and manufacturer battery settings can interrupt listening.
 
 In an existing conversation, tap **+** for shortcuts. The greeting and orb appear in an empty thread. Use the persona menu to change how Tabs answers without starting over.
 
@@ -29,7 +32,7 @@ In an existing conversation, tap **+** for shortcuts. The greeting and orb appea
 1. Let any queued messages finish in the old app. Tabs stores new unsent messages separately for each account. It leaves the old shared outbox untouched because those drafts have no verified owner.
 2. Deploy the updated `backend/` to the existing Render service with its current configuration. Check `/health` and confirm the configured Groq project can use [Whisper Large V3 Turbo](https://console.groq.com/docs/speech-to-text). This update needs no new database migrations or phone-side secrets.
 3. Check that the existing EAS preview environment provides the three public variables listed in [mobile/.env.example](mobile/.env.example). Use the deployed HTTPS URL for `EXPO_PUBLIC_API_BASE_URL`. Keep the service role, Groq keys and Google credentials only on the server.
-4. Build a fresh APK from the same Expo account and signing key. The microphone and speech modules require a native build.
+4. The preview APK targets ARM64 phones. For a universal build, omit the preview profile’s TABS_PHONE_APK flag. Build a fresh APK from the same Expo account and signing key. The microphone and speech modules require a native build.
 
 ```powershell
 Set-Location mobile
@@ -59,8 +62,8 @@ For a local native Android build, run `npm run prepare:voice` from `mobile` befo
 ## Voice and planner behavior
 
 - Manual recording uses Android AudioRecord. The input bar reflects sound level. Finishing or reaching 45 seconds sends the clip to the authenticated `POST /v1/chat/transcribe` endpoint. It accepts mono 16 kHz PCM WAV, M4A and WebM up to 2 MiB and returns an editable transcript. The phone removes its temporary clip after the request. The backend uses Groq Whisper Large V3 Turbo and does not persist the recording or execute tools from the transcript.
-- The optional microphone foreground service runs Sherpa-ONNX keyword detection locally. It stores only the command after the cue in memory. A similar-sounding phrase may wake it. No command is uploaded automatically. The service does not unlock the phone or send a message.
-- Read-aloud uses the bundled Piper Northern English voice with system speech as a fallback. Wake detection pauses while Tabs reads a reply.
+- The optional microphone foreground service uses Sherpa-ONNX for local wake detection. Hands-free mode exchanges a signed-in session for a dedicated time-limited token via `POST /v1/chat/voice-session`. The Android service keeps this token in memory and posts the question to `POST /v1/chat/hands-free`. This endpoint invokes transcription and the fast model without tools, private context or chat persistence.
+- Read-aloud uses Android TextToSpeech. Tabs prefers installed offline English voices and falls back to the device default when none are available. Wake detection pauses during speech.
 - `/today` and `/free` use no chat model tokens. They still require the backend and Supabase. The calendar check uses the same daily, weekly, weekday and monthly recurrence expansion as reminders. It declines to infer availability from more than 100 candidate calendar rows. Free time reflects calendar events only.
 - Focused commands skip the classifier and use a smaller tool list. The updated default persona adds about 80 estimated prompt tokens to model-driven turns. Voice uses Groq's separate audio quota.
 - Existing low-risk creates can still apply immediately with Undo. Check the action card for the recorded time and status. A proposal still needs your confirmation.

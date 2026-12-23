@@ -470,6 +470,16 @@ export default function ChatScreen() {
         </View>
       </View>
 
+      {(voice.connecting || voice.wake === 'loading' || voice.wake === 'thinking' || voice.wake === 'speaking') && (
+        <Pressable style={styles.noticeBar} onPress={() => setVoiceSettings(true)}>
+          <Ionicons name="radio" size={16} color={colors.accent} />
+          <Text style={styles.noticeText} accessibilityLiveRegion="polite">
+            {voice.wake === 'thinking' ? 'Hey Tabs · Thinking…' : voice.wake === 'speaking'
+              ? 'Hey Tabs · Speaking…' : 'Starting Hey Tabs · Keep the app open'}
+          </Text>
+        </Pressable>
+      )}
+
       {backendStatus === 'offline' || backendStatus === 'degraded' ? (
         <Pressable style={styles.noticeBar} onPress={() => setBackendStatus('warming')}>
           <Text style={styles.noticeText}>{backendStatus === 'offline' ? 'Offline' : 'Using a fallback model'} · Tap to reconnect</Text>
@@ -656,6 +666,7 @@ export default function ChatScreen() {
             </Text>
             <Text style={styles.metaItem}>
               {voice.wake === 'ready' ? 'Transcribe with Groq or discard. Expires in 5 minutes.'
+                : voice.automatic ? 'Pause to send automatically and hear the answer.'
                 : 'Pause when you’ve finished speaking.'}
             </Text>
             <View style={styles.controls}>
@@ -755,30 +766,62 @@ export default function ChatScreen() {
                 <Ionicons name="close" size={22} color={colors.textSecondary} />
               </Pressable>
             </View>
-            <Text style={styles.voiceDescription}>
-              Say “Hey Tabs”, wait for the beep, then speak for up to 15 seconds. Unlock and open chat to transcribe your draft with Groq.
-            </Text>
-            <Text style={styles.voiceDescription}>
-              Wake detection uses this phone’s mic even while locked. It uses extra battery. Stop it from the notification or here. Unused drafts expire after 5 minutes.
-            </Text>
-            <Pressable style={styles.personaOpt}
-              onPress={() => voice.speaking === 'preview' ? voice.silence() :
-                voice.speak('preview', 'Good evening. I’m Tabs, your personal assistant. What shall we tackle first?')}>
-              <Ionicons name={voice.speaking === 'preview' ? 'stop-circle' : 'play-circle'} color={colors.accent} size={26} />
-              <View style={styles.flex}>
-                <Text style={styles.personaOptTitle}>{voice.speaking === 'preview' ? 'Stop preview' : 'Preview voice'}</Text>
-                <Text style={styles.personaOptDesc}>Northern English · Piper · On device</Text>
+            <ScrollView style={{ maxHeight: height * 0.68 }} contentContainerStyle={{ gap: 14 }}>
+              <View style={styles.personaOpt}>
+                <Pressable accessibilityLabel="Preview voice"
+                  onPress={() => voice.speaking === 'preview' ? voice.silence() : voice.preview()}>
+                  <Ionicons name={voice.speaking === 'preview' ? 'stop-circle' : 'play-circle'} color={colors.accent} size={34} />
+                </Pressable>
+                <View style={styles.flex}>
+                  <Text style={styles.personaOptTitle}>{voice.voiceName}</Text>
+                  <Text style={styles.personaOptDesc}>Android voice · Preview</Text>
+                </View>
+                {voice.voiceCount > 1 && ([-1, 1] as const).map(step => (
+                  <Pressable key={step} accessibilityLabel={step === 1 ? 'Next voice' : 'Previous voice'}
+                    onPress={() => voice.cycleVoice(step)} hitSlop={8}>
+                    <Ionicons name={step === 1 ? 'chevron-forward' : 'chevron-back'} color={colors.accent} size={21} />
+                  </Pressable>
+                ))}
               </View>
-            </Pressable>
-            <Pressable style={styles.primaryModalBtn} onPress={() => {
-              voice.silence();
-              setVoiceSettings(false);
-              void voice.toggleWake();
-            }}>
-              <Text style={styles.primaryModalBtnText}>
-                {voice.wake === 'off' ? 'Enable Hey Tabs' : 'Turn off Hey Tabs'}
+              <Text style={styles.voiceDescription}>
+                Say “Hey Tabs”, wait for the beep and ask a question. Pause to finish. The mic stays active while locked and uses extra battery.
               </Text>
-            </Pressable>
+              <Text style={styles.personaOptTitle}>Hands-free answers</Text>
+              <Text style={styles.voiceDescription}>
+                Anyone nearby can trigger Tabs. After the beep, up to 15 seconds of audio go to Groq automatically. Answers play aloud, even while locked. This mode has no access to private history or actions.
+              </Text>
+              <Text style={styles.personaOptDesc}>
+                Runs for up to 24 hours. Stop from the notification at any time.
+              </Text>
+              {voice.wake === 'off' && !voice.connecting ? (
+                <>
+                  <Pressable style={styles.primaryModalBtn} onPress={() => {
+                    voice.silence();
+                    setVoiceSettings(false);
+                    void voice.toggleWake(true);
+                  }}>
+                    <Text style={styles.primaryModalBtnText}>Enable hands-free answers</Text>
+                  </Pressable>
+                  <Pressable style={styles.secondaryModalBtn} onPress={() => {
+                    voice.silence();
+                    setVoiceSettings(false);
+                    void voice.toggleWake(false);
+                  }}>
+                    <Text style={styles.secondaryModalBtnText}>Use draft review instead</Text>
+                  </Pressable>
+                </>
+              ) : (
+                <Pressable style={styles.primaryModalBtn} onPress={() => {
+                  voice.silence();
+                  setVoiceSettings(false);
+                  void voice.toggleWake();
+                }}>
+                  <Text style={styles.primaryModalBtnText}>
+                    {voice.connecting ? 'Cancel setup' : voice.automatic ? 'Stop hands-free answers' : 'Stop Hey Tabs'}
+                  </Text>
+                </Pressable>
+              )}
+            </ScrollView>
           </Pressable>
         </Pressable>
       </Modal>

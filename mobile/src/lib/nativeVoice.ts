@@ -1,11 +1,15 @@
 import { requireOptionalNativeModule } from 'expo';
 import { AppState, PermissionsAndroid, Platform, type Permission } from 'react-native';
 
-export type WakeState = 'off' | 'loading' | 'armed' | 'command' | 'ready';
+export type WakeState = 'off' | 'loading' | 'armed' | 'command' | 'ready' | 'thinking' | 'speaking';
+
+export type VoiceChoice = { id: string; label: string; selected: 'yes' | 'no' };
 
 interface AndroidVoice {
-  status(): { wake: WakeState; error: string; level: number; manual: boolean };
-  enable(): Promise<void>;
+  status(): { wake: WakeState; error: string; level: number; manual: boolean; auto: boolean };
+  enable(base: string, token: string): Promise<void>;
+  voices(): Promise<VoiceChoice[]>;
+  chooseVoice(id: string): void;
   disable(): void;
   muteWake(value: boolean): void;
   start(): Promise<void>;

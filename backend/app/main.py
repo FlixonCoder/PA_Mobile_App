@@ -79,7 +79,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         try:
             # Voice has a separate streaming limit, enforced after authentication.
-            if request.url.path == chat.VOICE_PATH and request.method == "POST":
+            if (
+                request.url.path in (chat.VOICE_PATH, chat.HANDS_FREE_PATH)
+                and request.method == "POST"
+            ):
                 return _security_headers(await call_next(request), req_id)
             content_length = request.headers.get("content-length")
             if content_length is not None:

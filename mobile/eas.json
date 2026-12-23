@@ -11,6 +11,7 @@
     "preview": {
       "distribution": "internal",
       "environment": "preview",
+      "env": { "TABS_PHONE_APK": "1" },
       "android": {
         "autoIncrement": true,
         "buildType": "apk"

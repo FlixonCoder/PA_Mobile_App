@@ -4,6 +4,26 @@ import { Platform } from 'react-native';
 import { apiBaseUrl } from '@/api/backend';
 import { supabase } from '@/api/supabase';
 
+export async function startVoiceSession(): Promise<string> {
+  const { data } = await supabase.auth.getSession();
+  if (!data.session) throw new Error('Sign in again for hands-free answers.');
+  if (!apiBaseUrl.startsWith('https://')) throw new Error('Connect a secure backend first.');
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 65000);
+  try {
+    const response = await fetch(apiBaseUrl + '/v1/chat/voice-session', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + data.session.access_token },
+      signal: controller.signal,
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok || typeof result?.token !== 'string' || !result.token) {
+      throw new Error('Could not start hands-free answers. Check your connection and sign-in.');
+    }
+    return result.token;
+  } finally { clearTimeout(timeout); }
+}
+
 export function discardRecording(uri: string) {
   if (Platform.OS === 'web') URL.revokeObjectURL(uri);
   else {

@@ -36,6 +36,8 @@ mobile/node_modules/
 mobile/.expo/
 mobile/dist/
 mobile/web-build/
+mobile/modules/tabs-voice/android/runtime/
+mobile/modules/tabs-voice/android/build/
 mobile/android/
 mobile/ios/
 

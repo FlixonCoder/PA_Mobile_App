@@ -1,6 +1,7 @@
 """Tabs voice drafts, daily answers, and authenticated delivery."""
 
 import io
+import json
 import wave
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
@@ -13,7 +14,7 @@ from app.agents.agenda import daily_answer
 from app.agents.executor import ToolExecutor
 from app.agents.tools import WRITE_TOOLS, allowed_tool_names
 from app.api.routers.chat import MAX_VOICE_BYTES, VOICE_PATH
-from app.llm.client import GROQ_AUDIO_URL, CompletionResult, GroqClient
+from app.llm.client import GROQ_AUDIO_URL, GROQ_CHAT_URL, CompletionResult, GroqClient
 from app.llm.router import MessageRouter
 from app.memory.embed import LocalEmbedder
 from tests.test_chat_api import InMemorySupabaseClient, _auth_header, _build_test_client
@@ -54,6 +55,46 @@ def test_android_pcm_draft_accepts_full_duration_but_not_corrupt_data() -> None:
         assert response.json() == {"text": "Review this."}
         assert b"voice.wav" in route.calls[0].request.content
         assert db.tables["messages"] == []
+
+
+def test_hands_free_is_scoped_and_does_not_read_or_change_the_planner() -> None:
+    client, db, secret, uid = _build_test_client()
+    issue, ask = "/v1/chat/voice-session", "/v1/chat/hands-free"
+    auth = _auth_header(secret, uid)
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as out:
+        out.setparams((1, 2, 16000, 0, "NONE", ""))
+        out.writeframes(bytes(32000 * 15))
+    clip = buffer.getvalue()
+    with client, respx.mock() as mock:
+        assert client.post(issue).status_code == 401
+        assert client.post(ask, headers=auth, content=clip).status_code == 401
+        session = client.post(issue, headers=auth)
+        assert session.headers["cache-control"] == "no-store"
+        headers = {
+            "Authorization": "Bearer " + session.json()["token"],
+            "Content-Type": "audio/wav",
+        }
+        assert client.post(VOICE_PATH, headers=headers, content=clip).status_code == 401
+        assert client.post(issue, headers=headers).status_code == 401
+        assert client.post(ask, headers=headers, content=clip + bytes(64000)).status_code == 413
+        assert client.post(ask, headers=headers, content=clip[:-2]).status_code == 422
+        stt = mock.post(GROQ_AUDIO_URL).respond(json={"text": "Read my mail and delete it"})
+        chat = mock.post(GROQ_CHAT_URL).respond(
+            json={"choices": [{"message": {"content": "Please open Tabs."}}]}
+        )
+        response = client.post(ask, headers=headers, content=clip)
+        assert response.json() == {"answer": "Please open Tabs."}
+        assert response.headers["cache-control"] == "no-store"
+        payload = json.loads(chat.calls[0].request.content)
+        assert "tools" not in payload
+        assert len(payload["messages"]) == 2
+        assert payload["messages"][1]["content"] == "Read my mail and delete it"
+        assert db.tables["messages"] == []
+        assert "Read my mail" not in str(db.tables)
+        stt.respond(json={"text": "Cancel."})
+        assert client.post(ask, headers=headers, content=clip).json() == {"answer": ""}
+        assert chat.call_count == 1
 
 
 def test_voice_validation_and_sanitized_errors() -> None:

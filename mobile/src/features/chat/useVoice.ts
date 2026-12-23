@@ -6,9 +6,9 @@ import * as Speech from 'expo-speech';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Keyboard } from 'react-native';
 
-import { isBackendConfigured } from '@/api/backend';
-import { discardRecording, transcribeRecording } from '@/api/voice';
-import { allowAudio, nativeVoice, type WakeState } from '@/lib/nativeVoice';
+import { apiBaseUrl, isBackendConfigured } from '@/api/backend';
+import { discardRecording, startVoiceSession, transcribeRecording } from '@/api/voice';
+import { allowAudio, nativeVoice, type VoiceChoice, type WakeState } from '@/lib/nativeVoice';
 import { appendTranscript, speechChunks } from '@/lib/voice';
 import { useUIStore } from '@/store/ui';
 
@@ -25,7 +25,20 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
   const active = useRef(true);
   const [wake, setWake] = useState<WakeState>('off');
   const [level, setLevel] = useState(0);
+  const [automatic, setAutomatic] = useState(false);
+  const [connecting, setConnecting] = useState(false);
+  const [voices, setVoices] = useState<VoiceChoice[]>([]);
+  const [voiceIndex, setVoiceIndex] = useState(0);
   const enabling = useRef(false);
+  const enableGeneration = useRef(0);
+
+  useEffect(() => {
+    void nativeVoice?.voices().then(options => {
+      setVoices(options);
+      setVoiceIndex(Math.max(0, options.findIndex(v => v.selected === 'yes')));
+    }).catch(() => {});
+  }, []);
+
   const latest = useRef(draft);
   latest.current = draft;
   const recording = useRef(false);
@@ -43,10 +56,10 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
 
   const speak = useCallback((id: string, content: string) => {
     if (!active.current || clip.current || useUIStore.getState().isLocked) return;
-    if (wake === 'command') return;
+    if (wake === 'command' || wake === 'speaking' || wake === 'thinking') return;
     silence();
     const current = speechId.current;
-    const chunks = speechChunks(content, nativeVoice ? 140 : Math.min(500, Speech.maxSpeechInputLength || 500));
+    const chunks = speechChunks(content, nativeVoice ? 1500 : Math.min(500, Speech.maxSpeechInputLength || 500));
     const done = () => {
       nativeVoice?.muteWake(false);
       setSpeaking(null);
@@ -71,6 +84,15 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
     };
     void next();
   }, [showToast, silence, wake]);
+
+  const preview = () => speak('preview', 'Hello. I’m Tabs. What can I help you with today?');
+  const cycleVoice = (direction: number) => {
+    if (!voices.length) return;
+    const index = (voiceIndex + direction + voices.length) % voices.length;
+    setVoiceIndex(index);
+    nativeVoice?.chooseVoice(voices[index].id);
+    preview();
+  };
 
   const toggleRead = () => {
     auto.current = !auto.current;
@@ -122,23 +144,42 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
     }
   }, [recorder, setDraft, showToast, silence]);
 
-  const toggleWake = async () => {
-    if (!nativeVoice || enabling.current || clip.current) return;
-    if (wake !== 'off') { nativeVoice.disable(); setWake('off'); return; }
+  const toggleWake = async (handsFree = false) => {
+    if (!nativeVoice || clip.current) return;
+    if (wake !== 'off' || enabling.current) {
+      enableGeneration.current++;
+      nativeVoice.disable();
+      setWake('off');
+      setConnecting(false);
+      enabling.current = false;
+      return;
+    }
     enabling.current = true;
+    const ticket = ++enableGeneration.current;
+    setConnecting(true);
     try {
       await allowAudio(true);
-      if (active.current && !useUIStore.getState().isLocked) {
-        await nativeVoice.enable();
-        setWake('loading');
+      const token = handsFree ? await startVoiceSession() : '';
+      if (ticket !== enableGeneration.current) return;
+      if (AppState.currentState !== 'active' || !navigation.isFocused() || useUIStore.getState().isLocked) {
+        throw new Error('Keep Tabs open until the listening notification appears.');
       }
+      await nativeVoice.enable(apiBaseUrl, token);
+      setWake('loading');
     } catch (e) {
-      showToast({ message: e instanceof Error ? e.message : 'Could not enable Hey Tabs.' });
-    } finally { enabling.current = false; }
+      if (ticket === enableGeneration.current) {
+        showToast({ message: e instanceof Error ? e.message : 'Could not enable Hey Tabs.' });
+      }
+    } finally {
+      if (ticket === enableGeneration.current) {
+        enabling.current = false;
+        setConnecting(false);
+      }
+    }
   };
 
   const start = async () => {
-    if (clip.current || enabling.current || wake === 'command' || wake === 'ready') return;
+    if (clip.current || enabling.current || (wake !== 'off' && wake !== 'armed')) return;
     if (!isBackendConfigured) { showToast({ message: 'Connect the backend to use voice.' }); return; }
     silence();
     Keyboard.dismiss();
@@ -206,6 +247,7 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
 
   useEffect(() => () => {
     active.current = false;
+    enableGeneration.current++;
     silence();
     void finishRef.current(true);
   }, [silence]);
@@ -217,6 +259,7 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
       if (!active.current || AppState.currentState !== 'active') return;
       const status = voice.status();
       setWake(status.wake);
+      setAutomatic(status.auto);
       setLevel(Math.min(1, Math.sqrt(status.level / 2500)));
       if (status.error) {
         if (recording.current && !status.manual) void finishRef.current(true);
@@ -228,5 +271,6 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
     return () => clearInterval(timer);
   }, [mode, wake, showToast]);
 
-  return { wake, toggleWake, level, available: !!nativeVoice, mode, seconds, start, finish, speak, silence, speaking, autoRead, toggleRead, readReply };
+  return { wake, toggleWake, level, automatic, connecting, preview, cycleVoice,
+    voiceName: voices[voiceIndex]?.label ?? 'Android default', voiceCount: voices.length, available: !!nativeVoice, mode, seconds, start, finish, speak, silence, speaking, autoRead, toggleRead, readReply };
 }

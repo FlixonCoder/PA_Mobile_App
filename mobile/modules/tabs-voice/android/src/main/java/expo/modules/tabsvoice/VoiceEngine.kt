@@ -13,13 +13,18 @@ import java.util.concurrent.Executors
 import kotlin.math.abs
 
 // Both paths share one recorder. Only speech after the wake cue, or an explicit
-// mic tap, can enter a draft. Pending wake audio stays in memory until accepted.
+// mic tap, can enter a draft. Only an explicitly enabled hands-free session may upload automatically.
 internal object VoiceEngine {
     private const val RATE = 16000
     private const val FRAME = 640 // 40 ms
     private const val MANUAL_LIMIT = RATE * 45
     private val worker = Executors.newSingleThreadExecutor()
     private var running = false
+    private var handsFree: HandsFree? = null
+    private var sessionEnds = 0L
+    private var suppressUntil = 0L
+    val automatic: Boolean get() = synchronized(this) { handsFree != null }
+    @Volatile private var pending: HandsFree? = null
     private var manual = false
     private var manualDeadline = 0L
     private var clip = ByteArrayOutputStream()
@@ -32,26 +37,38 @@ internal object VoiceEngine {
         private set
 
     @Synchronized fun status(): Map<String, Any> {
-        val state = mapOf("wake" to wake, "error" to error, "level" to level, "manual" to manual)
+        val state = mapOf("wake" to wake, "error" to error, "level" to level, "manual" to manual, "auto" to (handsFree != null))
         error = ""
         return state
+    }
+
+    @Synchronized fun configure(base: String, token: String) {
+        check(wake == "off" && !manual)
+        pending = if (token.isEmpty()) null else HandsFree(base, token)
     }
 
     @Synchronized fun enable(context: Context) {
         if (wake != "off" || manual) return
         error = ""
+        handsFree = pending
+        pending = null
+        sessionEnds = elapsedRealtime() + 86400000
         wake = "loading"
         ensureWorker(context)
     }
 
     @Synchronized fun disable(all: Boolean = false) {
         wake = "off"
+        pending = null
+        handsFree?.cancel()
+        handsFree = null
+        TabsSpeaker.stop(true)
         if (all) manual = false
         if (!manual) clear()
     }
 
     @Synchronized fun start(context: Context) {
-        check(!manual && wake != "ready" && wake != "command") { "Finish your current voice draft first." }
+        check(!manual && wake in listOf("off", "armed")) { "Finish your current voice draft first." }
         error = ""
         clear()
         manualDeadline = elapsedRealtime() + 50000
@@ -77,16 +94,46 @@ internal object VoiceEngine {
         return bytes
     }
 
-    fun save(context: Context, bytes: ByteArray): String {
+    private fun wav(bytes: ByteArray): ByteArray {
         check(bytes.size >= RATE / 2) { "Speak for a moment before tapping Finish." }
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()); putInt(bytes.size + 36); put("WAVEfmt ".toByteArray())
             putInt(16); putShort(1); putShort(1); putInt(RATE); putInt(RATE * 2)
             putShort(2); putShort(16); put("data".toByteArray()); putInt(bytes.size)
         }
+        return header.array() + bytes
+    }
+
+    fun save(context: Context, bytes: ByteArray): String {
+        val data = wav(bytes)
         val file = File.createTempFile("tabs-voice-", ".wav", context.cacheDir)
-        file.outputStream().use { it.write(header.array()); it.write(bytes) }
+        file.writeBytes(data)
         return Uri.fromFile(file).toString()
+    }
+
+    private fun ask(context: Context, session: HandsFree) {
+        wake = "thinking"
+        val data = wav(clip.toByteArray())
+        clear()
+        session.ask(data) { answer, expired ->
+            synchronized(this) {
+                if (handsFree !== session || wake != "thinking") return@synchronized
+                if (answer.isBlank()) {
+                    wake = "armed"
+                    return@synchronized
+                }
+                wake = "speaking"
+                TabsSpeaker.speak(context, answer, true) { ok ->
+                    synchronized(this) {
+                        if (handsFree === session && wake == "speaking") {
+                            if (!ok) error = "Check the speech engine in Android settings."
+                            suppressUntil = elapsedRealtime() + 400
+                            if (expired) disable() else wake = "armed"
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private fun ensureWorker(context: Context) {
@@ -145,6 +192,7 @@ internal object VoiceEngine {
                         take(false, true)
                         error = "Recording expired. Tap the microphone to try again."
                     }
+                    if (handsFree != null && elapsedRealtime() >= sessionEnds) disable()
                     if (manual) "manual" else wake
                 }
                 when (state) {
@@ -169,6 +217,7 @@ internal object VoiceEngine {
                 if (mic == null) mic = openRecorder()
                 val n = mic.read(samples, 0, FRAME)
                 check(n > 0)
+                if (state == "thinking" || state == "speaking") { reset = true; continue }
                 var total = 0
                 pcm.clear()
                 for (i in 0 until n) {
@@ -197,19 +246,25 @@ internal object VoiceEngine {
                             quiet = 0
                         } else quiet++
                         val frames = clip.size() / (FRAME * 2)
-                        if (speechFrames >= 4 && (quiet >= 38 || frames >= 375)) {
-                            expires = elapsedRealtime() + 300000
-                            wake = "ready"
-                            level = 0
-                            tone?.startTone(ToneGenerator.TONE_PROP_ACK, 120)
-                        } else if (frames >= 125 && speechFrames < 4) {
+                        val session = handsFree
+                        val pauseFrames = if (session == null) 38 else 22
+                        if (speechFrames >= 5 && (quiet >= pauseFrames || frames >= 375)) {
+                            if (session != null) {
+                                ask(context, session)
+                            } else {
+                                expires = elapsedRealtime() + 300000
+                                wake = "ready"
+                                level = 0
+                                tone?.startTone(ToneGenerator.TONE_PROP_ACK, 120)
+                            }
+                        } else if (frames >= 125 && speechFrames < 5) {
                             clear()
                             wake = "armed"
                         }
                     }
                     continue
                 }
-                if (muted) { reset = true; continue }
+                if (muted || elapsedRealtime() < suppressUntil) { reset = true; continue }
                 if (energy < noise * 3 + 100) noise = .98f * noise + .02f * energy
                 val spotter = detector ?: continue
                 if (reset) { spotter.reset(); reset = false }
@@ -220,7 +275,7 @@ internal object VoiceEngine {
                             clear()
                             speechFrames = 0
                             quiet = 0
-                            skip = 5
+                            skip = 4
                             wake = "command"
                             tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
                         }

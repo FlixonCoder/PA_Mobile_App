@@ -59,9 +59,12 @@ class WakeService : Service() {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val text = when (state) {
             "loading" -> "Starting local wake detection…"
+            "thinking" -> "Getting your answer…"
+            "speaking" -> "Speaking the reply…"
             "command" -> "Listening for your command…"
             "ready" -> "Open chat to review your voice draft within 5 minutes."
-            else -> "Listening for “Hey Tabs” on this phone."
+            else -> if (VoiceEngine.automatic) "Hands-free on · Say “Hey Tabs” to ask aloud."
+                else "Listening for “Hey Tabs” on this phone."
         }
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL)
             else Notification.Builder(this)
