@@ -18,6 +18,7 @@ from app.llm.key_pool import KeyPool, Lane, PoolExhaustedError
 from app.llm.registry import ModelRegistry, TierName
 
 logger = logging.getLogger(__name__)
+GROQ_AUDIO_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
 
 
@@ -135,6 +136,59 @@ class GroqClient:
                 event.tier,
                 event.key_label,
             )
+
+    async def transcribe(self, user_id: UUID, audio: bytes, extension: str) -> str:
+        """Transcribe a short voice draft. Never include audio or provider text in errors."""
+        model = self._registry.transcription_model
+        try:
+            lease = await self._pool.acquire([model], est_tokens=1)
+        except PoolExhaustedError as exc:
+            raise APIError(
+                503, "VOICE_BUSY", "Voice is busy. Try typing instead.", exc.retry_after
+            ) from None
+        started = time.monotonic()
+        label = lease.key_label
+        success = False
+        unavailable = APIError(502, "VOICE_UNAVAILABLE", "Couldn't transcribe. Try again or type.")
+        try:
+            resp = await self._client.post(
+                GROQ_AUDIO_URL,
+                headers={"Authorization": f"Bearer {lease.api_key}"},
+                files={"file": (f"voice.{extension}", audio)},
+                data={"model": model, "response_format": "json"},
+                timeout=30,
+            )
+            headers = dict(resp.headers)
+            if resp.status_code == 429:
+                await self._pool.record_429(label, model, headers.get("retry-after"), headers)
+                raise APIError(429, "VOICE_LIMIT", "Voice limit reached. Try typing instead.")
+            if resp.status_code in (401, 403):
+                await self._pool.record_auth_failure(label, resp.status_code)
+                raise unavailable
+            if resp.is_server_error:
+                await self._pool.record_server_error(label, model, "Transcription unavailable")
+                raise unavailable
+            await self._pool.update_from_headers(label, model, headers)
+            if not resp.is_success:
+                raise APIError(422, "VOICE_INVALID", "Try recording again in a quiet place.")
+            data = resp.json()
+            text = data.get("text") if isinstance(data, dict) else None
+            if not isinstance(text, str) or not text.strip():
+                raise APIError(422, "VOICE_EMPTY", "I couldn't hear you. Try again.")
+            if len(text.strip()) > 4000:
+                raise APIError(422, "VOICE_LONG", "Try a shorter message.")
+            success = True
+            return text.strip()
+        except (httpx.HTTPError, ValueError):
+            raise unavailable from None
+        finally:
+            await self._pool.release(lease, success=success)
+            await self._emit_usage(UsageEvent(
+                user_id=user_id, purpose="transcription", lane="interactive", tier="fast",
+                model=model, key_label=label, tokens_in=None, tokens_out=None, cached_tokens=None,
+                latency_ms=int((time.monotonic() - started) * 1000),
+                status="ok" if success else "error",
+            ))
 
     def _build_payload(
         self,

@@ -137,7 +137,7 @@ class GmailSyncService:
         messages = [
             {
                 "to": tok,
-                "title": "Reconnect Gmail in Pilot",
+                "title": "Reconnect Gmail in Tabs",
                 "body": (
                     "Your Gmail read-only token expired or was revoked. "
                     "Open Mail to reconnect."

@@ -41,6 +41,7 @@ class ModelLimits(BaseModel):
 class ModelRegistry(BaseModel):
     """Full tier + limit registry."""
 
+    transcription_model: str = "whisper-large-v3-turbo"
     tiers: dict[TierName, TierConfig]
     limits: dict[str, ModelLimits] = Field(default_factory=dict)
 

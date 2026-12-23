@@ -264,7 +264,7 @@ class KeyPool:
                         etas.append(bucket.next_available_in(now))
                 eta_s = int(round(min(etas))) if etas else 60
                 raise PoolExhaustedError(retry_after=max(1, eta_s))
-        except Exception:
+        except BaseException:
             self._semaphore.release()
             raise
 
@@ -333,6 +333,9 @@ class KeyPool:
         async with self._lock:
             bucket = self._get_bucket(key_label, model)
             bucket.cooldown_until = now + cooldown_s
+            # Speech responses may omit token reset headers. Never strand a bucket at zero.
+            if bucket.tpm_reset_at <= now:
+                bucket.tpm_reset_at = bucket.cooldown_until
             bucket.tpm_remaining = 0
             bucket.errors_429 += 1
             bucket.last_error = f"429 cooldown {int(cooldown_s)}s"

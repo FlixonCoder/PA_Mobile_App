@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
@@ -47,12 +48,17 @@ class InMemorySupabaseClient(SupabaseRestClient):
         for key, expr in params.items():
             if key in ("select", "order", "limit"):
                 continue
-            if expr.startswith("eq."):
+            if expr.startswith("in.("):
+                rows = [r for r in rows if r.get(key) in expr[4:-1].split(",")]
+            elif expr.startswith("eq."):
                 val = expr[3:]
                 rows = [r for r in rows if str(r.get(key)) == val]
             elif expr.startswith("gt."):
                 val = int(expr[3:])
                 rows = [r for r in rows if int(r.get(key) or 0) > val]
+            elif expr.startswith("lt.") and key in ("due_at", "start_at"):
+                cutoff = datetime.fromisoformat(expr[3:])
+                rows = [r for r in rows if r.get(key) and datetime.fromisoformat(r[key]) < cutoff]
             elif expr.startswith("lt."):
                 val = int(expr[3:])
                 rows = [r for r in rows if int(r.get(key) or 0) < val]

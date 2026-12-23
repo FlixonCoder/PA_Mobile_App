@@ -24,7 +24,22 @@ IntentName = Literal[
     "other",
 ]
 ComplexityLevel = Literal["low", "med", "high"]
-ToolsetName = Literal["none", "planner", "info", "all"]
+ToolsetName = Literal[
+    "none", "planner", "info", "all", "task", "event", "mail", "news", "search", "priorities"
+]
+
+# Focused commands bypass classification and only expose tools needed for that request.
+_SHORTCUTS: dict[str, tuple[IntentName, ToolsetName, str]] = {
+    "task": ("manage_items", "task", "Create a task for this request: "),
+    "event": ("manage_items", "event", "Schedule this event. Check for overlaps first: "),
+    "mail": ("mail", "mail", "Check my email digests for: "),
+    "news": ("news", "news", "Get my news digest for: "),
+    "search": ("web_search", "search", "Search the web and cite sources for: "),
+    "priorities": (
+        "plan_schedule", "priorities",
+        "Check my projects and deadlines. Suggest the next priority and explain why. ",
+    ),
+}
 
 _GREETING_RE = re.compile(
     r"^(?:(?:hi|hello|hey)(?:\s+there)?|yo|sup|good\s+(?:morning|afternoon|evening|night)|"
@@ -36,6 +51,22 @@ _PERSONA_OVERRIDE_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _SLASH_RE = re.compile(r"^/([a-z]+)(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
+_DAILY_QUESTIONS = {
+    "what's on my plate today": "/today",
+    "what's on my calendar today": "/today",
+    "what's next": "/today",
+    "show me my day": "/today",
+    "what does my day look like": "/today",
+    "what's my schedule today": "/today",
+    "when am i free for an hour tomorrow": "/free",
+    "find me an hour tomorrow": "/free",
+    "find free 1-hour slots tomorrow": "/free",
+    "give me my morning briefing": "/brief morning",
+    "give me my evening briefing": "/brief evening",
+    "give me my weekly review": "/brief weekly",
+    "summarize my recent important mail": "/mail recent important mail",
+    "which project should i focus on next": "/priorities",
+}
 _THINK_HARD_RE = re.compile(r"\bthink\s+hard\b", re.IGNORECASE)
 _DASHBOARD_KEYWORD_RE = re.compile(
     r"\b(projects?|tasks?|todos?|to-?do|meetings?|calendars?|schedules?|events?|"
@@ -119,10 +150,30 @@ class MessageRouter:
     ) -> RoutePlan:
         stripped = content.strip()
 
+        spoken = re.sub(r"^(?:hey[, ]+)?tabs[,!:. ]+", "", stripped, flags=re.I).strip()
+        question = spoken.lower().rstrip("?.! ").replace("’", "'").replace("what is ", "what's ")
+        stripped = _DAILY_QUESTIONS.get(question, stripped)
+        if spoken.lower().startswith("remind me to "):
+            stripped = "/task " + spoken
+        elif spoken.lower().startswith("search the web for "):
+            stripped = "/search " + spoken[len("search the web for "):]
         slash_match = _SLASH_RE.match(stripped)
         if slash_match:
             cmd = slash_match.group(1).lower()
             args = (slash_match.group(2) or "").strip()
+            if cmd in _SHORTCUTS and (args or cmd in {"mail", "news", "priorities"}):
+                shortcut_intent, scope, instruction = _SHORTCUTS[cmd]
+                return RoutePlan(
+                    handler="llm",
+                    tier="mid",
+                    intent=shortcut_intent,
+                    complexity="med",
+                    needs_retrieval=False,
+                    toolset=scope,
+                    reasoning_effort="low",
+                    effective_persona=active_persona,
+                    cleaned_content=instruction + (args or "recent items"),
+                )
             return RoutePlan(
                 handler="slash",
                 tier="fast",

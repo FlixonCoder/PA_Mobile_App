@@ -1,3 +1,4 @@
+transcription_model: whisper-large-v3-turbo
 tiers:
   fast:   # greetings, classification, query rewrite, trivial rephrase
     primary: openai/gpt-oss-20b

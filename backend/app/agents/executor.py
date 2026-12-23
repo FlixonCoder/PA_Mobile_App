@@ -11,6 +11,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
+from app.agents.agenda import calendar_window
 from app.agents.calendar_math import detect_event_conflicts, find_free_slots
 from app.agents.tools import (
     TOOL_ARG_MODELS,
@@ -64,6 +65,7 @@ from app.llm.router import ToolsetName
 from app.memory.embed import LocalEmbedder
 from app.memory.facts import forget_matching_facts, remember_fact_direct
 from app.memory.retrieval import retrieve_memory
+from app.notifications.push import resolve_timezone
 
 if TYPE_CHECKING:
     from app.gmail.sync import GmailSyncService
@@ -212,10 +214,17 @@ class ToolExecutor:
             event = await get_event(user_id, self._db, str(args["event_id"]))
             return event or {"error": "Event not found"}
         if name == "find_free_slots":
-            events = await list_events(user_id, self._db, limit=50)
+            profile = {} if args.get("timezone") else await get_user_profile(user_id, self._db)
+            zone = str(args.get("timezone") or (profile or {}).get("timezone") or "Asia/Kolkata")
+            try:
+                day = datetime.fromisoformat(str(args["date"]))
+                day = day.replace(tzinfo=resolve_timezone(zone))
+            except ValueError:
+                return {"error": "Check the date and timezone."}
+            events = await calendar_window(user_id, self._db, day, day + timedelta(days=1))
             return find_free_slots(
                 str(args["date"]),
-                timezone=str(args.get("timezone") or "Asia/Kolkata"),
+                timezone=zone,
                 existing_events=events,
                 duration_minutes=int(args.get("duration_minutes") or 60),
             )
@@ -336,7 +345,12 @@ class ToolExecutor:
                 end_at = end_at or existing_ev.get("end_at")
         if not start_at or not end_at:
             return None
-        existing = await list_events(user_id, self._db, limit=10)
+        try:
+            start = datetime.fromisoformat(str(start_at))
+            end = datetime.fromisoformat(str(end_at))
+        except ValueError as exc:
+            raise APIError(422, "INVALID_TIME", "Check the event date and time.") from exc
+        existing = await calendar_window(user_id, self._db, start, end)
         conflicts = detect_event_conflicts(
             str(start_at),
             str(end_at),
@@ -1024,6 +1038,8 @@ class ToolExecutor:
                 conflict_warn = await self._check_event_conflict_note(
                     user_id, tool_name, validated_args
                 )
+                if conflict_warn:
+                    risk = "high"
 
                 if risk == "low":
                     if tool_name == "create_project":
@@ -1149,6 +1165,7 @@ class ToolExecutor:
                         "proposed": True,
                         "awaiting_user_confirmation": True,
                         "summary": summary,
+                        "conflict_warning": conflict_warn,
                     }
                     seen_writes[write_dedup_key] = proposal_reply
                     working.append(

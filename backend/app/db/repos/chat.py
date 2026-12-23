@@ -210,11 +210,12 @@ async def get_next_assistant_reply(
         "messages",
         params={
             "user_id": f"eq.{user_id}",
-            "role": "eq.assistant",
+            "role": "in.(assistant,user)",
             "seq": f"gt.{after_seq}",
             "order": "seq.asc",
             "limit": "1",
             "select": "*",
         },
     )
-    return rows[0] if rows else None
+    # Retry only within this turn. A later reply to a different message is unrelated.
+    return next((row for row in rows if row.get("role") == "assistant"), None)

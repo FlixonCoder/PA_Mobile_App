@@ -126,7 +126,7 @@ class EventIdArgs(BaseModel):
 class FindFreeSlotsArgs(BaseModel):
     date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
     duration_minutes: int = Field(default=60, ge=15, le=480)
-    timezone: str = "Asia/Kolkata"
+    timezone: str | None = Field(default=None, max_length=64)
 
 
 class ListProjectsArgs(BaseModel):
@@ -518,6 +518,16 @@ def clean_tool_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+_FOCUSED_TOOLS = {
+    "task": frozenset({"list_tasks", "list_projects", "create_task"}),
+    "event": frozenset({"list_events", "find_free_slots", "list_projects", "create_event"}),
+    "priorities": frozenset({"list_tasks", "list_projects", "get_project", "list_events"}),
+    "search": frozenset({"web_search"}),
+    "mail": frozenset({"get_email_digest"}),
+    "news": frozenset({"get_news"}),
+}
+
+
 def allowed_tool_names(toolset: ToolsetName) -> frozenset[str]:
     if toolset == "none":
         return frozenset()
@@ -525,7 +535,9 @@ def allowed_tool_names(toolset: ToolsetName) -> frozenset[str]:
         return PLANNER_TOOLS
     if toolset == "info":
         return INFO_TOOLS
-    return PLANNER_TOOLS | INFO_TOOLS
+    if toolset == "all":
+        return PLANNER_TOOLS | INFO_TOOLS
+    return _FOCUSED_TOOLS.get(toolset, frozenset())
 
 
 def get_openai_tools(toolset: ToolsetName) -> list[dict[str, Any]]:

@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    """Create and configure the Pilot FastAPI application."""
+    """Create and configure the Tabs FastAPI application."""
     resolved_settings = settings or get_settings()
 
     @asynccontextmanager
@@ -47,7 +47,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             fastapi_app.state.services = AppServices(resolved_settings)
         fastapi_app.state.services.start_background_loop()
         logger.info(
-            "Pilot backend started (env=%s, version=%s)",
+            "Tabs backend started (env=%s, version=%s)",
             resolved_settings.env,
             __version__,
         )
@@ -55,10 +55,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         services = getattr(fastapi_app.state, "services", None)
         if isinstance(services, AppServices):
             await services.close()
-        logger.info("Pilot backend shutting down")
+        logger.info("Tabs backend shutting down")
 
     app = FastAPI(
-        title="Pilot Backend",
+        title="Tabs Backend",
         version=__version__,
         lifespan=lifespan,
         docs_url=None if resolved_settings.env == "prod" else "/docs",
@@ -78,6 +78,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user_token = user_hash_ctx.set("-")
 
         try:
+            # Voice has a separate streaming limit, enforced after authentication.
+            if request.url.path == chat.VOICE_PATH and request.method == "POST":
+                return _security_headers(await call_next(request), req_id)
             content_length = request.headers.get("content-length")
             if content_length is not None:
                 try:

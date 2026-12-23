@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from collections.abc import AsyncIterator, Mapping
@@ -9,10 +10,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.agents.agenda import daily_answer
 from app.agents.personas import PERSONA_LABELS, PERSONA_PROMPTS, PersonaName
 from app.agents.prompts import (
     CORE_SYSTEM_PROMPT,
@@ -48,6 +50,34 @@ from app.memory.summarizer import maybe_compact_summary
 from app.state import ServicesDep
 
 router = APIRouter(prefix="/v1/chat", tags=["chat"])
+VOICE_PATH = "/v1/chat/transcribe"
+MAX_VOICE_BYTES = 2 * 1024 * 1024
+
+
+@router.post("/transcribe")
+async def transcribe_voice(
+    request: Request,
+    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
+    services: ServicesDep,
+) -> dict[str, str]:
+    """CHAT-14. A transcript is an editable draft and cannot trigger any tools."""
+    services.rate_limiter.check_and_record(user.user_id)
+    mime = request.headers.get("content-type", "").split(";")[0].strip().lower()
+    extension = {"audio/mp4": "m4a", "audio/m4a": "m4a", "audio/webm": "webm"}.get(mime)
+    if not extension:
+        raise APIError(415, "VOICE_FORMAT", "Record an M4A or WebM clip.")
+    audio = bytearray()
+    async for chunk in request.stream():
+        if len(audio) + len(chunk) > MAX_VOICE_BYTES:
+            raise APIError(413, "VOICE_LONG", "Try a shorter recording.")
+        audio.extend(chunk)
+    if extension == "webm":
+        valid = audio.startswith(b"\x1a\x45\xdf\xa3")
+    else:
+        valid = audio[4:8] == b"ftyp"
+    if not valid or len(audio) < 12:
+        raise APIError(422, "VOICE_INVALID", "No usable audio. Try recording again.")
+    return {"text": await services.groq.transcribe(user.user_id, bytes(audio), extension)}
 
 
 class SendMessageRequest(BaseModel):
@@ -104,9 +134,22 @@ async def send_chat_message(
 
             # Idempotent retry recovery: if already answered, replay stored reply
             if not created:
+                if user_row.get("content") != clean_text:
+                    yield _sse("error", {
+                        "code": "MESSAGE_CONFLICT",
+                        "message": "This message ID has already been used.",
+                    })
+                    return
                 existing_reply = await get_next_assistant_reply(
                     user.user_id, services.db, after_seq=int(user_row["seq"])
                 )
+                if existing_reply and existing_reply.get("status") != "complete":
+                    # An interrupted tool call may already have changed the planner.
+                    yield _sse("error", {
+                        "code": "TURN_INTERRUPTED",
+                        "message": "Check the last reply and your planner before trying again.",
+                    })
+                    return
                 if existing_reply is not None and existing_reply.get("status") == "complete":
                     yield _sse(
                         "meta",
@@ -141,14 +184,19 @@ async def send_chat_message(
 
             # Direct slash commands without burning LLM tokens
             if plan.handler == "slash":
-                reply_text, new_persona = await _handle_slash_command(
-                    user.user_id,
-                    services,
-                    cmd=plan.slash_command or "",
-                    args=plan.slash_args,
-                    current_persona=requested_persona,
-                    source_message_id=str(user_row.get("id")),
-                )
+                try:
+                    reply_text, new_persona = await _handle_slash_command(
+                        user.user_id,
+                        services,
+                        cmd=plan.slash_command or "",
+                        args=plan.slash_args,
+                        current_persona=requested_persona,
+                        source_message_id=str(user_row.get("id")),
+                    )
+                except APIError as exc:
+                    yield _sse("error", exc.to_payload()["error"])
+                    return
+                reply_text = sanitize_assistant_output(reply_text)
                 assistant_row = await create_assistant_message(
                     user.user_id,
                     services.db,
@@ -214,7 +262,10 @@ async def send_chat_message(
                     quota_degraded = True
 
             tier_cfg = services.registry.get_tier(effective_tier)
-            recent_rows = await get_recent_messages(user.user_id, services.db, limit=20)
+            recent_rows, pinned_rows = await asyncio.gather(
+                get_recent_messages(user.user_id, services.db, limit=20),
+                get_pinned_facts(user.user_id, services.db, limit=10),
+            )
             history_msgs = [
                 {"role": str(r["role"]), "content": str(r["content"])}
                 for r in recent_rows
@@ -227,7 +278,6 @@ async def send_chat_message(
                 None,
             )
 
-            pinned_rows = await get_pinned_facts(user.user_id, services.db, limit=10)
             pinned_facts = [str(r["statement"]) for r in pinned_rows if r.get("statement")]
 
             retrieved_snippets: list[str] = []
@@ -511,6 +561,10 @@ async def _handle_slash_command(
     current_persona: PersonaName,
     source_message_id: str | None = None,
 ) -> tuple[str, PersonaName]:
+    if cmd in ("today", "free"):
+        answer = await daily_answer(user_id, services.db, free=cmd == "free")
+        return answer, current_persona
+
     if cmd == "persona":
         target = args.strip().lower()
         if target in ("assistant", "mentor", "critic", "motivator"):
@@ -576,9 +630,15 @@ async def _handle_slash_command(
         content_md = str(briefing_obj.get("content_md") or "Briefing unavailable.")
         return content_md, current_persona
 
+    if cmd in ("task", "event", "search"):
+        return f"Add the details after `/{cmd}`.", current_persona
+
     if cmd == "help":
         return (
-            "Commands available now: `/persona <assistant|mentor|critic|motivator>`, "
+            "Try `/today` for your agenda, `/free` for an hour tomorrow, "
+            "`/task <details>`, `/event <details>`, `/mail`, `/news`, `/search <query>`, "
+            "`/priorities`, "
+            "`/persona <assistant|mentor|critic|motivator>`, "
             "`/remember <fact>`, `/forget <keyword>`, `/brief <morning|evening|weekly>`, "
             "`/usage`, `/help`. Prefix a message with `@critic`, `@mentor`, `@motivator`, "
             "or `@assistant` for a one-off override.",
@@ -586,7 +646,7 @@ async def _handle_slash_command(
         )
 
     return (
-        f"`/{cmd}` is scheduled for an upcoming phase (Phase 3–6).",
+        f"I don't recognize `/{cmd}`. Try `/help` or ask in your own words.",
         current_persona,
     )
 

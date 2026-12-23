@@ -13,7 +13,7 @@ from urllib.parse import urljoin, urlparse
 
 import httpx
 
-USER_AGENT = "PilotAssistant/1.0 (+https://pilot.local)"
+USER_AGENT = "TabsAssistant/1.0 (+https://tabs.local)"
 DEFAULT_ALLOWED_TYPES = frozenset(
     {
         "text/html",

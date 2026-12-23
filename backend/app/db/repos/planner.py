@@ -9,6 +9,41 @@ from uuid import UUID
 from app.db.client import SupabaseRestClient
 
 
+async def list_calendar_window(
+    user_id: UUID, db: SupabaseRestClient, start: datetime, end: datetime
+) -> list[dict[str, Any]]:
+    """Include overlapping events and series that started before the window."""
+    return await db.select(
+        "events",
+        params={
+            "user_id": f"eq.{user_id}",
+            "deleted_at": "is.null",
+            "start_at": f"lt.{end.astimezone(UTC).isoformat()}",
+            "or": f"(end_at.gt.{start.astimezone(UTC).isoformat()},recurrence.not.is.null)",
+            "select": "id,title,start_at,end_at,all_day,recurrence",
+            "order": "start_at.desc",
+            "limit": "101",
+        },
+    )
+
+
+async def list_open_deadlines(
+    user_id: UUID, db: SupabaseRestClient, before: datetime
+) -> list[dict[str, Any]]:
+    return await db.select(
+        "tasks",
+        params={
+            "user_id": f"eq.{user_id}",
+            "deleted_at": "is.null",
+            "status": "in.(todo,in_progress)",
+            "due_at": f"lt.{before.astimezone(UTC).isoformat()}",
+            "select": "title,due_at,due_is_date_only,priority,status",
+            "order": "priority.asc,due_at.asc",
+            "limit": "10",
+        },
+    )
+
+
 async def list_tasks(
     user_id: UUID,
     db: SupabaseRestClient,

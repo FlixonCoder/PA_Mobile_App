@@ -32,7 +32,7 @@ async def export_user_data(
     user: Annotated[AuthenticatedUser, Depends(get_current_user)],
     services: ServicesDep,
 ) -> dict[str, Any]:
-    """Export all user-owned Pilot data as JSON (excluding encrypted credentials)."""
+    """Export all user-owned Tabs data as JSON (excluding encrypted credentials)."""
     return await export_all_user_data(user.user_id, services.db)
 
 
