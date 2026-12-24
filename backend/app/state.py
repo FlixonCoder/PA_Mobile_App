@@ -102,7 +102,7 @@ class AppServices:
             self.registry,
             usage_callback=_on_usage,
         )
-        self.router = MessageRouter(self.groq)
+        self.router = MessageRouter()
         self.embedder = LocalEmbedder(settings.embed_model)
         self.index_worker = IndexWorker(self.db, self.embedder)
         self.gmail_sync = GmailSyncService(settings, self.db, self.groq)

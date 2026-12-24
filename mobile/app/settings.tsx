@@ -6,12 +6,12 @@ import {
   ScrollView,
   Share,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
 
+import { Toggle } from '@/components/ui/Kit';
 import {
   DELETE_CONFIRMATION_PHRASE,
   deleteAllUserData,
@@ -410,7 +410,7 @@ export default function SettingsScreen() {
 
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Quiet Hours</Text>
-            <Switch value={quietEnabled} onValueChange={setQuietEnabled} />
+            <Toggle value={quietEnabled} onValueChange={setQuietEnabled} />
           </View>
           {quietEnabled ? (
             <View style={styles.twoCol}>
@@ -447,7 +447,7 @@ export default function SettingsScreen() {
           <Text style={styles.sectionTitle}>App Lock</Text>
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Require unlock on launch/resume</Text>
-            <Switch value={lockEnabled} onValueChange={(v) => void handleToggleLock(v)} />
+            <Toggle value={lockEnabled} onValueChange={(v) => void handleToggleLock(v)} />
           </View>
 
           <Text style={styles.label}>Lock after background (minutes)</Text>
@@ -540,15 +540,15 @@ export default function SettingsScreen() {
 
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Exclude Promotions</Text>
-            <Switch value={excludePromotions} onValueChange={setExcludePromotions} />
+            <Toggle value={excludePromotions} onValueChange={setExcludePromotions} />
           </View>
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Exclude Social</Text>
-            <Switch value={excludeSocial} onValueChange={setExcludeSocial} />
+            <Toggle value={excludeSocial} onValueChange={setExcludeSocial} />
           </View>
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Exclude Forums</Text>
-            <Switch value={excludeForums} onValueChange={setExcludeForums} />
+            <Toggle value={excludeForums} onValueChange={setExcludeForums} />
           </View>
 
           <Pressable style={styles.primaryBtn} onPress={() => void handleSaveTriage()}>
@@ -617,7 +617,7 @@ export default function SettingsScreen() {
                   {src.last_error ? ` · ${src.last_error}` : ''}
                 </Text>
               </View>
-              <Switch
+              <Toggle
                 value={src.enabled}
                 onValueChange={(v) => void toggleNewsSource.mutateAsync({ id: src.id, enabled: v })}
               />
@@ -636,15 +636,15 @@ export default function SettingsScreen() {
           <Text style={styles.sectionTitle}>Briefings & Schedules</Text>
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Morning Briefing ({morningTime})</Text>
-            <Switch value={morningEnabled} onValueChange={setMorningEnabled} />
+            <Toggle value={morningEnabled} onValueChange={setMorningEnabled} />
           </View>
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Evening Wrap-Up ({eveningTime})</Text>
-            <Switch value={eveningEnabled} onValueChange={setEveningEnabled} />
+            <Toggle value={eveningEnabled} onValueChange={setEveningEnabled} />
           </View>
           <View style={styles.switchRow}>
             <Text style={styles.switchLabel}>Weekly Review ({weeklyTime})</Text>
-            <Switch value={weeklyEnabled} onValueChange={setWeeklyEnabled} />
+            <Toggle value={weeklyEnabled} onValueChange={setWeeklyEnabled} />
           </View>
 
           <View style={styles.twoCol}>

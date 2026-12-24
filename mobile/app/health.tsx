@@ -4,14 +4,14 @@ import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import {
   foodRows, readMeal, readMealPhoto, suggestTargets, useHealthActions, useHealthGoals, useHealthWeek,
   type BodyStats,
 } from '@/api/queries/health';
 import { EmptyState } from '@/components/ui/EmptyState';
-import { Bar, Button, Card, Chip, Sheet, kit } from '@/components/ui/Kit';
+import { Bar, Button, Card, Chip, Sheet, kit, Toggle } from '@/components/ui/Kit';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { ScreenShell } from '@/components/ui/ScreenShell';
 import { ConversationPanel } from '@/features/voice/ConversationPanel';
@@ -179,7 +179,7 @@ export default function HealthScreen() {
           {jarvis.available && (
             <View style={kit.between}>
               <Text style={[kit.soft, { flex: 1 }]}>Remind me every 2 hours, 10 am to 8 pm</Text>
-              <Switch value={nudges} accessibilityLabel="Water reminders" trackColor={{ true: colors.accent, false: colors.surfacePressed }}
+              <Toggle value={nudges} accessibilityLabel="Water reminders" trackColor={{ true: colors.accent, false: colors.surfacePressed }}
                 onValueChange={on => { setNudges(on); void setWaterNudges(on).catch(fail); }} />
             </View>
           )}

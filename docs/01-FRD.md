@@ -280,12 +280,24 @@ There is exactly one thread per user. Briefings, confirmations, email and news d
 | MAIL-10 | M | Three mail checks a day at user-set times. Alert once, only for mail that needs action within about 24 hours, never for mail flagged as injected |
 | HLTH-01..05 | M | Food by text, voice, or photo with Indian dishes and units; water, exercise, sleep, weight, steps; targets that never fall below resting needs |
 | FOCUS-01..04 | M | Screen time per app, daily limits, focus sessions with a strict mode, quiet times, Reels and Shorts blocking, scrolling nudges. Rules are enforced on the phone |
+| DESK-01 | M | A Windows app with the same account, backend, and screens. It waits in the tray, starts with Windows, and opens by shortcut from any app or by “Hey Jarvis” |
+| DESK-02 | M | Answers, reminders, and urgent mail appear in a pop-up that never takes keyboard focus and is hidden while Windows is locked |
+| DESK-03 | M | VOICE-04 applies to a locked computer. When phone and computer both hear one request, it is carried out once |
+| DESK-04 | M | App and site time, limits, and focus sessions on the computer. Window titles are never stored or sent |
+| DESK-05 | M | Client secrets rule unchanged: public values only, credentials encrypted with the Windows account, windows sandboxed |
 
 **Changes to earlier requirements**
 - **HARD-04, CHAT-06, TASK-09, CAL-05:** the owner's own create, update, complete, and single-delete requests for tasks and events apply at once with Undo. Deleting two or more items asks first. The taint rule and email rule are unchanged.
 - **CHAT-07:** Undo stays available on the action card and by saying “undo that”, not only for 60 seconds.
 - **HARD-08:** one exception, a meal photo of at most 1.5 MB. It is sent to the vision model and never stored.
 - **CAL-10 stands:** no Google Calendar.
+
+**Revised after the first phone test (24 Dec 2026)**
+- **CHAT-15:** every unlocked request carries the live state of the app and device. A blank reply is never saved, and a reply may not claim a change that no tool made.
+- **CHAT-16:** the assistant can open tools for any part of the app itself. Messages are no longer sorted by a small model first.
+- **HARD-04:** the owner's own changes to projects, notes, memory, news sources, and settings also apply at once with Undo. Bulk deletes and anything influenced by outside content still ask.
+- **BRF-01..03:** briefings are written from the data, not by a model. Morning mail covers the last 36 hours only.
+- **LLM-09:** the daily limit is 400,000 uncached tokens (`DAILY_TOKEN_LIMIT`).
 
 ---
 

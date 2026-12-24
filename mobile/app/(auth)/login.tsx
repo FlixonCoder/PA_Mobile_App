@@ -6,7 +6,6 @@ import {
   ActivityIndicator,
   ScrollView,
   useWindowDimensions,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   StyleSheet,
@@ -14,6 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 
 import { isSupabaseConfigured, supabase } from '@/api/supabase';
 
@@ -65,7 +65,7 @@ export default function LoginScreen() {
 
   return (
     <ScreenShell>
-      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView style={styles.flex} behavior="padding" automaticOffset>
         <ScrollView
           contentContainerStyle={[styles.page, { paddingHorizontal: wide ? 54 : 24 }]}
           keyboardShouldPersistTaps="handled"

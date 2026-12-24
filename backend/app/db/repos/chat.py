@@ -219,3 +219,24 @@ async def get_next_assistant_reply(
     )
     # Retry only within this turn. A later reply to a different message is unrelated.
     return next((row for row in rows if row.get("role") == "assistant"), None)
+
+
+async def get_message_cards(
+    user_id: UUID, db: SupabaseRestClient, message_id: str
+) -> list[dict[str, Any]]:
+    rows = await db.select(
+        "messages",
+        params={"user_id": f"eq.{user_id}", "id": f"eq.{message_id}", "select": "cards"},
+    )
+    cards = rows[0].get("cards") if rows else None
+    return [c for c in cards if isinstance(c, dict)] if isinstance(cards, list) else []
+
+
+async def set_message_cards(
+    user_id: UUID, db: SupabaseRestClient, message_id: str, cards: list[dict[str, Any]]
+) -> None:
+    await db.update(
+        "messages",
+        params={"user_id": f"eq.{user_id}", "id": f"eq.{message_id}"},
+        payload={"cards": cards},
+    )

@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react';
 import {
-  KeyboardAvoidingView,
   Modal,
   Pressable,
   ScrollView,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { Toggle } from '@/components/ui/Kit';
 import {
   useCreateEvent,
   useSoftDeleteEvent,
@@ -177,7 +177,7 @@ export function EventDetailModal({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <KeyboardAvoidingView style={styles.backdrop} behavior="padding">
+      <KeyboardAvoidingView style={styles.backdrop} behavior="padding" automaticOffset>
         <View style={styles.sheet}>
           <View style={styles.header}>
             <Text style={styles.headerTitle}>{event ? 'Edit Event' : 'New Event'}</Text>
@@ -204,7 +204,7 @@ export function EventDetailModal({
 
             <View style={styles.switchRow}>
               <Text style={styles.switchLabel}>All-day event</Text>
-              <Switch value={allDay} onValueChange={setAllDay} />
+              <Toggle value={allDay} onValueChange={setAllDay} />
             </View>
 
             <View style={styles.twoCol}>
@@ -365,6 +365,9 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
+    width: '100%',
+    maxWidth: 680,
+    alignSelf: 'center',
     maxHeight: '92%',
     backgroundColor: colors.surface,
     borderTopLeftRadius: 20,

@@ -8,7 +8,7 @@ import { apiBaseUrl } from '@/api/backend';
 import { createNote } from '@/api/queries/notes';
 import { supabase } from '@/api/supabase';
 import { startVoiceSession, transcribeRecording } from '@/api/voice';
-import { nativeVoice } from '@/lib/nativeVoice';
+import { desktop, nativeVoice } from '@/lib/nativeVoice';
 
 export const DEFAULT_MAIL_TIMES = ['08:00', '13:00', '19:00'];
 const SESSION_KEY = 'tabs.voice_session_at';
@@ -86,7 +86,8 @@ async function uploadUsage(userId: string) {
   const days = JSON.parse(await nativeVoice!.usageDays(7)) as Record<string, unknown>[];
   if (!days.length) return;
   const { error } = await supabase.from('usage_days')
-    .upsert(days.map(d => ({ ...d, user_id: userId })), { onConflict: 'user_id,day' });
+    // Phone and computer share a row per day. Each writes only its own columns.
+    .upsert(days.map(d => (desktop ? { user_id: userId, day: d.day, desktop: d } : { ...d, user_id: userId })), { onConflict: 'user_id,day' });
   if (error) throw error;
 }
 
@@ -122,7 +123,7 @@ export function syncPhone(userId: string, mailTimes?: string[]): Promise<number>
     let notes = 0;
     await flushDone().catch(() => {});
     await syncReminders().catch(() => {});
-    await nativeVoice.setMailTimes(mailTimes ?? DEFAULT_MAIL_TIMES).catch(() => {});
+    if (mailTimes) await nativeVoice.setMailTimes(mailTimes).catch(() => {});
     if (await wantsWaterNudges()) await setWaterNudges(true).catch(() => {});
     await uploadUsage(userId).catch(() => {});
     await ensureVoiceSession().catch(() => {});

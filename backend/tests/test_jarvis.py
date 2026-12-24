@@ -127,7 +127,8 @@ def test_locked_or_unknown_phone_can_add_but_never_reads(state: dict[str, Any]) 
         assert reply["answer"] == "Please unlock your phone first."
         sent = [c.request.content.decode() for c in chat.calls]
         assert "SECRET" not in "".join(sent) and "Junaid" not in "".join(sent)
-        assert "screen time" not in sent[0].split('"tools"')[0].split("Calendar Reference")[1]
+        assert "LIVE STATE, read" not in "".join(sent)
+        assert "screen time" not in sent[0].split('"tools"')[0].split("local time")[1]
         offered = {t["function"]["name"] for t in json.loads(sent[0])["tools"]}
         assert offered and offered <= LOCKED_TOOLS
         assert sent[1].count("is not allowed") == 3
@@ -300,7 +301,7 @@ async def test_a_failed_write_is_reported_to_the_model_instead_of_ending_the_tur
         reasoning_effort="low",
     )  # fmt: skip
     assert reply == "I couldn't find that task." and cards == []
-    assert "Task not found" in groq.complete.call_args.kwargs["messages"][-1]["content"]
+    assert "No task matches" in groq.complete.call_args.kwargs["messages"][-1]["content"]
 
 
 @pytest.mark.security
@@ -541,3 +542,41 @@ async def test_day_only_repeats_ring_in_the_morning() -> None:
     await materialize_reminders_for_user(user, db, now=now, days_ahead=2)
     fires = [datetime.fromisoformat(r["fire_at"]) for r in db.tables["reminders"]]
     assert fires and all(f.astimezone(UTC).strftime("%H:%M") == "03:30" for f in fires)
+
+
+def test_phone_and_computer_in_one_room_act_once() -> None:
+    rig = VoiceRig()
+    with rig.client as client, respx.mock() as mock:
+        stt = mock.post(GROQ_AUDIO_URL).respond(json={"text": "Hey Jarvis, add milk to my list"})
+        chat = mock.post(GROQ_CHAT_URL)
+        chat.side_effect = [
+            respx.MockResponse(json=_message("", _call("create_task", {"title": "Milk"}))),
+            respx.MockResponse(json=_message("Added.")),
+        ] * 2
+        phone = rig.headers(wake=True, locked=True)
+        computer = {**phone, "X-Tabs-State": _state(device="computer", wake=True, locked=False)}
+        assert client.post(ASK, headers=phone, content=_wav()).json()["answer"] == "Added."
+        stt.respond(json={"text": "Hey Jarvis add milk to the list."})
+        echo = client.post(ASK, headers=computer, content=_wav()).json()
+        assert echo["answer"] == "" and echo["listen"] is False
+        assert len(rig.db.tables["tasks"]) == 1
+        # Repeating it to the same device, or asking the other one something else, still works.
+        stt.respond(json={"text": "Hey Jarvis, add milk to my list"})
+        assert client.post(ASK, headers=phone, content=_wav()).json()["answer"] == "Added."
+        stt.respond(json={"text": "Hey Jarvis, stop."})
+        assert client.post(ASK, headers=computer, content=_wav()).json()["answer"] == ""
+
+
+@pytest.mark.security
+def test_locked_computer_is_told_to_unlock_the_computer() -> None:
+    rig = VoiceRig()
+    with rig.client as client, respx.mock() as mock:
+        mock.post(GROQ_AUDIO_URL).respond(json={"text": "What is on my calendar?"})
+        chat = mock.post(GROQ_CHAT_URL).respond(json=_message("Please unlock your computer."))
+        headers = rig.headers(device="computer", locked=True, screen_min=300)
+        client.post(ASK, headers=headers, content=_wav())
+        sent = chat.calls[0].request.content.decode()
+        assert "The computer is LOCKED" in sent and "{device}" not in sent
+        assert "300 min" not in sent
+        names = {t["function"]["name"] for t in json.loads(sent)["tools"]}
+        assert names <= LOCKED_TOOLS

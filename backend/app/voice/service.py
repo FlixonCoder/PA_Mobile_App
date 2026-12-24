@@ -7,16 +7,14 @@ import time
 from collections import deque
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
-from app.agents.prompts import (
-    CORE_SYSTEM_PROMPT,
-    build_calendar_reference,
-    sanitize_assistant_output,
-)
+from app.agents.executor import NO, YES
+from app.agents.live import AppState, live_state, today_line
+from app.agents.prompts import CORE_SYSTEM_PROMPT, sanitize_assistant_output
 from app.agents.tools import LOCKED_TOOLS, select_tool_names
 from app.db.repos.chat import (
     create_assistant_message,
@@ -28,6 +26,7 @@ from app.db.repos.memory import get_pinned_facts
 from app.db.repos.scheduler import get_user_profile, list_upcoming_reminders
 from app.db.repos.usage import get_user_daily_tokens
 from app.errors import APIError
+from app.notifications.push import resolve_timezone
 from app.scheduler.reminders import materialize_reminders_for_user
 
 if TYPE_CHECKING:
@@ -43,10 +42,6 @@ _SOUNDALIKE = {
     "travis", "charles", "darwin", "service", "services", "jar", "jars", "harvest", "john",
     "javed", "nervous", "jacket", "jasmine", "marvin", "arvind",
 }  # fmt: skip
-_YES = re.compile(
-    r"^(?:yes|yeah|yep|yup|sure|ok(?:ay)?|confirm(?:ed)?|do it|go ahead|please do|correct)\b", re.I
-)
-_NO = re.compile(r"^(?:no|nope|don'?t|do not|cancel|leave (?:it|them)|keep (?:it|them))\b", re.I)
 _NOTE = re.compile(
     r"\b(?:(?:take|make|start|record|save|write)\s+(?:down\s+)?(?:a|an|this|my|the)\s+"
     r"(?:quick\s+|voice\s+|new\s+)?(?:note|idea|memo)|note (?:this|something|it) down|"
@@ -59,7 +54,7 @@ _HARD = re.compile(
 )
 
 VOICE_PROMPT = (
-    "You are speaking aloud through a phone. Reply in one to three short, natural sentences with "
+    "You are speaking aloud. Reply in one to three short, natural sentences with "
     "no markdown, lists, links, IDs, or emoji. Say times the way people do, such as half past "
     "four. Be calm, warm, and quick, with a light dry wit when it suits. After a change, say what "
     "you did in a few words. Speech recognition can mishear, so read names and numbers sensibly "
@@ -67,11 +62,15 @@ VOICE_PROMPT = (
     "awaiting_user_confirmation, name the items and ask them to say yes to confirm."
 )
 LOCKED_PROMPT = (
-    " The phone is LOCKED, so the speaker may not be the owner. You can add reminders, tasks, "
+    " The {device} is LOCKED, so the speaker may not be the owner. You can add reminders, tasks, "
     "events, notes, and health entries, start a focus session, and answer general questions. You "
-    "cannot read out, change, or delete anything saved. For that, ask them to unlock the phone "
+    "cannot read out, change, or delete anything saved. For that, ask them to unlock the {device} "
     "and say it again. Never hint at what is saved."
 )
+
+
+# Long enough for both uploads to arrive, short enough that repeating yourself still works.
+SAME_CALL_SECONDS = 8.0
 
 
 class AppMinutes(BaseModel):
@@ -82,6 +81,7 @@ class AppMinutes(BaseModel):
 class DeviceState(BaseModel):
     """What the phone reports with each clip. Missing values mean the stricter choice."""
 
+    device: Literal["phone", "computer"] = "phone"
     locked: bool = True
     wake: bool = False
     screen_min: int | None = Field(default=None, ge=0, le=1440)
@@ -96,6 +96,21 @@ class VoiceMemory:
     def __init__(self) -> None:
         self.turns: deque[tuple[float, bool, str, str]] = deque(maxlen=6)
         self.pending: tuple[float, list[str]] | None = None
+        self.last_wake: tuple[float, str, str] | None = None
+
+    def heard_elsewhere(self, device: str, text: str) -> bool:
+        """A phone and a computer in one room both hear the phrase. Only the first one acts."""
+        now, said = time.monotonic(), text.casefold()
+        last = self.last_wake
+        if (
+            last is not None
+            and last[1] != device
+            and now - last[0] < SAME_CALL_SECONDS
+            and SequenceMatcher(None, last[2], said).ratio() >= 0.55
+        ):
+            return True
+        self.last_wake = (now, device, said)
+        return False
 
     def history(self, *, locked: bool) -> list[dict[str, str]]:
         out: list[dict[str, str]] = []
@@ -130,7 +145,7 @@ async def handle_turn(
     memory = services.voice_memory.setdefault(user_id, VoiceMemory())
     if device.wake:
         text, addressed = strip_wake(text)
-        if not addressed:
+        if not addressed or memory.heard_elsewhere(device.device, text):
             return _reply("")
         if not text:
             return _reply("Yes?", listen=True)
@@ -144,13 +159,13 @@ async def handle_turn(
             asked_at, action_ids = memory.pending
             memory.pending = None
             fresh = time.monotonic() - asked_at < 120
-            if fresh and _NO.match(plain):
+            if fresh and NO.match(plain):
                 for action_id in action_ids:
                     await services.executor.reject_action(user_id, action_id)
                 return _reply("Okay, I've left everything as it is.", listen=True)
-            if fresh and _YES.match(plain):
+            if fresh and YES.match(plain):
                 if device.locked:
-                    return _reply("Please unlock your phone to confirm that.")
+                    return _reply(f"Please unlock your {device.device} to confirm that.")
                 failed = 0
                 for action_id in action_ids:
                     try:
@@ -179,20 +194,29 @@ async def _reminders(services: AppServices, user_id: UUID) -> list[dict[str, Any
 async def _assistant_turn(
     services: AppServices, user_id: UUID, text: str, device: DeviceState, memory: VoiceMemory
 ) -> dict[str, Any]:
-    quota = services.settings.daily_user_token_quota
+    quota = services.settings.daily_token_limit
     if quota > 0 and await get_user_daily_tokens(user_id, services.db) >= quota:
         return _reply("I've used today's AI allowance. Your tasks and calendar still work.")
 
     profile = await get_user_profile(user_id, services.db)
     zone = str((profile or {}).get("timezone") or "Asia/Kolkata")
-    context = [build_calendar_reference(zone, now_utc=datetime.now(UTC), days=9)]
+    try:
+        tz = resolve_timezone(zone)
+    except ValueError:
+        zone, tz = "Asia/Kolkata", resolve_timezone("Asia/Kolkata")
+    now = datetime.now(UTC).astimezone(tz)
+    context = [today_line(now)]
+    voice_rules = VOICE_PROMPT
+    if device.locked:
+        voice_rules += LOCKED_PROMPT.replace("{device}", device.device)
     system = [
         {"role": "system", "content": CORE_SYSTEM_PROMPT},
-        {"role": "system", "content": VOICE_PROMPT + (LOCKED_PROMPT if device.locked else "")},
+        {"role": "system", "content": voice_rules},
     ]
     spoken = memory.history(locked=device.locked)
     previous = next((m["content"] for m in reversed(spoken) if m["role"] == "user"), "")
-    names = select_tool_names(text, previous) | {"web_search"}
+    # Opening screens needs the app in front, which a spoken request can't count on.
+    names = (select_tool_names(text, previous) | {"web_search"}) - {"app_control"}
     if device.locked:
         names &= LOCKED_TOOLS
         history = spoken
@@ -206,11 +230,23 @@ async def _assistant_turn(
         if device.screen_min is not None:
             apps = ", ".join(f"{a.app} {a.minutes} min" for a in device.apps[:5])
             context.append(
-                f"Phone today, live: {device.screen_min} min screen time, "
-                f"{device.pickups or 0} pickups. {apps}"
+                f"{device.device.capitalize()} today, live: {device.screen_min} min screen time, "
+                + (f"{device.pickups} pickups. " if device.pickups else "")
+                + apps
             )
-        if device.focus:
-            context.append(f"Focus session running: {device.focus}")
+        context.append(
+            await live_state(
+                user_id,
+                services.db,
+                tz,
+                now,
+                app=AppState(
+                    device=device.device, microphone=True, listening=device.wake or None,
+                    focus=device.focus,
+                ),  # fmt: skip
+                full=False,
+            )
+        )
         rows = await get_recent_messages(user_id, services.db, limit=6)
         history = [
             {"role": str(r["role"]), "content": str(r["content"])[:600]}
@@ -244,6 +280,8 @@ async def _assistant_turn(
             message_id=message_id,
             source_text=text,
             private=device.locked,
+            timezone=zone,
+            without=frozenset({"app_control"}),
         )
     except APIError:
         await update_assistant_message(

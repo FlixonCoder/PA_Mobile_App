@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
+import logging
+import re
 import struct
 import time
 from collections.abc import AsyncIterator, Mapping
@@ -16,10 +17,11 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.agents.agenda import daily_answer
+from app.agents.live import AppState, live_state, today_line
 from app.agents.personas import PERSONA_LABELS, PERSONA_PROMPTS, PersonaName
 from app.agents.prompts import (
+    APP_GUIDE,
     CORE_SYSTEM_PROMPT,
-    build_calendar_reference,
     sanitize_assistant_output,
 )
 from app.agents.tools import select_tool_names
@@ -49,11 +51,29 @@ from app.memory.facts import (
 from app.memory.packer import UntrustedItem, build_user_context_block
 from app.memory.retrieval import retrieve_memory
 from app.memory.summarizer import maybe_compact_summary
+from app.notifications.push import resolve_timezone
 from app.state import ServicesDep
 
 router = APIRouter(prefix="/v1/chat", tags=["chat"])
 VOICE_PATH = "/v1/chat/transcribe"
 MAX_VOICE_BYTES = 2 * 1024 * 1024
+logger = logging.getLogger(__name__)
+_MAIL = re.compile(r"\b(?:e-?mails?|mails?|inbox|gmail)\b", re.I)
+_NEWS = re.compile(r"\b(?:news|headlines?|articles?)\b", re.I)
+
+
+def _history(rows: list[dict[str, object]], skip_id: str) -> list[dict[str, str]]:
+    """Recent turns, with long old answers cut short so a briefing can't crowd out the request."""
+    out: list[dict[str, str]] = []
+    for row in rows:
+        text = str(row.get("content") or "").strip()
+        if row.get("role") in ("user", "assistant") and str(row.get("id")) != skip_id and text:
+            out.append({"role": str(row["role"]), "content": text})
+    for i, message in enumerate(out):
+        limit = 1200 if i >= len(out) - 2 else 400
+        if len(message["content"]) > limit:
+            message["content"] = message["content"][:limit] + "…"
+    return out
 
 
 @router.post("/transcribe")
@@ -119,6 +139,7 @@ class SendMessageRequest(BaseModel):
     content: str = Field(min_length=1, max_length=4000)
     persona: PersonaName | None = None
     pinned_project_id: UUID | None = None
+    app: AppState | None = None
 
 
 class SetPersonaRequest(BaseModel):
@@ -210,6 +231,19 @@ async def send_chat_message(
                     )
                     return
 
+            # A typed "yes" answers the question in the last reply, without asking the model again.
+            recent_rows = await get_recent_messages(user.user_id, services.db, limit=16)
+            last_reply = next(
+                (r for r in reversed(recent_rows) if r.get("role") == "assistant"), None
+            )
+            settled = last_reply and await services.executor.answer_proposal(
+                user.user_id, str(last_reply["id"]), clean_text
+            )
+            if settled:
+                async for event in _local_reply(user.user_id, services, settled, requested_persona):
+                    yield event
+                return
+
             plan = await services.router.route(
                 clean_text,
                 active_persona=requested_persona,
@@ -230,47 +264,11 @@ async def send_chat_message(
                 except APIError as exc:
                     yield _sse("error", exc.to_payload()["error"])
                     return
-                reply_text = sanitize_assistant_output(reply_text)
-                assistant_row = await create_assistant_message(
-                    user.user_id,
-                    services.db,
-                    persona=new_persona,
-                    tier="fast",
-                    model="slash-local",
-                )
-                await update_assistant_message(
-                    user.user_id,
-                    services.db,
-                    assistant_row["id"],
-                    content=reply_text,
-                    status="complete",
-                    tokens_in=0,
-                    tokens_out=0,
-                    cached_tokens=0,
-                )
-                yield _sse(
-                    "meta",
-                    {
-                        "message_id": assistant_row["id"],
-                        "persona": new_persona,
-                        "tier": "fast",
-                        "model": "slash-local",
-                        "degraded": False,
-                    },
-                )
-                yield _sse("token", {"text": reply_text})
-                yield _sse(
-                    "done",
-                    {
-                        "message_id": assistant_row["id"],
-                        "tokens_in": 0,
-                        "tokens_out": 0,
-                        "cached_tokens": 0,
-                    },
-                )
+                async for event in _local_reply(user.user_id, services, reply_text, new_persona):
+                    yield event
                 return
 
-            quota = services.settings.daily_user_token_quota
+            quota = services.settings.daily_token_limit
             effective_tier: TierName = plan.tier
             quota_degraded = False
             if quota > 0:
@@ -296,17 +294,8 @@ async def send_chat_message(
                     quota_degraded = True
 
             tier_cfg = services.registry.get_tier(effective_tier)
-            recent_rows, pinned_rows = await asyncio.gather(
-                get_recent_messages(user.user_id, services.db, limit=20),
-                get_pinned_facts(user.user_id, services.db, limit=10),
-            )
-            history_msgs = [
-                {"role": str(r["role"]), "content": str(r["content"])}
-                for r in recent_rows
-                if r.get("role") in ("user", "assistant")
-                and str(r.get("id")) != str(user_row.get("id"))
-                and str(r.get("content") or "").strip()
-            ]
+            pinned_rows = await get_pinned_facts(user.user_id, services.db, limit=10)
+            history_msgs = _history(recent_rows, str(user_row.get("id")))
             prev_user_msg = next(
                 (m["content"] for m in reversed(history_msgs) if m["role"] == "user"),
                 None,
@@ -332,6 +321,11 @@ async def send_chat_message(
             trusted_snippets: list[str] = []
             untrusted_items: list[UntrustedItem] = []
             for idx, snip in enumerate(retrieved_snippets):
+                # Outside text makes every change need a confirm. Use it only when asked for.
+                if snip.startswith("[email ") and not _MAIL.search(clean_text):
+                    continue
+                if snip.startswith("[news ") and not _NEWS.search(clean_text):
+                    continue
                 if snip.startswith("[email "):
                     untrusted_items.append(
                         UntrustedItem(
@@ -359,20 +353,28 @@ async def send_chat_message(
             except Exception:
                 user_tz = "Asia/Kolkata"
 
-            now_utc = datetime.now(UTC)
-            calendar_ref = build_calendar_reference(user_tz, now_utc=now_utc)
+            try:
+                zone = resolve_timezone(user_tz)
+            except ValueError:
+                user_tz, zone = "Asia/Kolkata", resolve_timezone("Asia/Kolkata")
+            local_now = datetime.now(UTC).astimezone(zone)
+            live = today_line(local_now)
+            if plan.toolset != "none":
+                live += "\n\n" + await live_state(
+                    user.user_id, services.db, zone, local_now, app=body.app
+                )
             wrapped_user_msg, tainted = build_user_context_block(
-                now_iso=now_utc.strftime("%Y-%m-%d %H:%M UTC"),
+                now_iso=local_now.strftime("%Y-%m-%d %H:%M"),
                 timezone=user_tz,
                 retrieved_snippets=trusted_snippets,
-                live_data=calendar_ref,
+                live_data=live,
                 untrusted_items=untrusted_items,
                 user_message=plan.cleaned_content,
             )
 
             packed_messages, _est_in = pack_context(
                 core_prompt=CORE_SYSTEM_PROMPT,
-                persona_prompt=PERSONA_PROMPTS[plan.effective_persona],
+                persona_prompt=f"{PERSONA_PROMPTS[plan.effective_persona]}\n{APP_GUIDE}",
                 pinned_facts=pinned_facts,
                 rolling_summary=str(state.get("rolling_summary") or ""),
                 history=history_msgs,
@@ -433,6 +435,7 @@ async def send_chat_message(
                         reasoning_effort=plan.reasoning_effort,
                         message_id=assistant_id,
                         source_text=clean_text,
+                        timezone=user_tz,
                         tool_names=(
                             select_tool_names(plan.cleaned_content, prev_user_msg or "")
                             if effective_toolset in ("all", "planner", "info")
@@ -509,6 +512,8 @@ async def send_chat_message(
                 final_text = sanitize_assistant_output(accumulated).strip()
                 if not final_text and abort_event.is_set():
                     final_text = "[Generation stopped]"
+                if not final_text:
+                    raise APIError(502, "EMPTY_REPLY", "The model sent an empty reply. Try again.")
                 if degraded and final_text:
                     final_text = (
                         f"{final_text}\n\n"
@@ -584,6 +589,21 @@ async def send_chat_message(
                     tier=effective_tier,
                 )
                 yield _sse("error", exc.to_payload()["error"])
+            except Exception:
+                # Anything unexpected used to leave a blank reply in the chat for good.
+                logger.exception("Chat turn failed")
+                message = "Something went wrong on the server. Check your planner, then try again."
+                await update_assistant_message(
+                    user.user_id,
+                    services.db,
+                    assistant_id,
+                    content=sanitize_assistant_output(accumulated).strip() or message,
+                    status="failed",
+                    model=final_model,
+                    tier=effective_tier,
+                    cards=[c for c in emitted_cards if c.get("type") == "action"] or None,
+                )
+                yield _sse("error", {"code": "INTERNAL_ERROR", "message": message})
             finally:
                 services.clear_abort_token(user.user_id)
 
@@ -591,6 +611,32 @@ async def send_chat_message(
         event_stream(),
         media_type="text/event-stream",
         headers={"X-Accel-Buffering": "no"},
+    )
+
+
+async def _local_reply(
+    user_id: UUID, services: ServicesDep, text: str, persona: PersonaName
+) -> AsyncIterator[str]:
+    """A finished answer that needed no model."""
+    text = sanitize_assistant_output(text)
+    row = await create_assistant_message(
+        user_id, services.db, persona=persona, tier="fast", model="slash-local"
+    )
+    await update_assistant_message(
+        user_id,
+        services.db,
+        row["id"],
+        content=text,
+        status="complete",
+        tokens_in=0,
+        tokens_out=0,
+        cached_tokens=0,
+    )
+    meta = {"message_id": row["id"], "persona": persona, "tier": "fast", "model": "slash-local"}
+    yield _sse("meta", {**meta, "degraded": False})
+    yield _sse("token", {"text": text})
+    yield _sse(
+        "done", {"message_id": row["id"], "tokens_in": 0, "tokens_out": 0, "cached_tokens": 0}
     )
 
 

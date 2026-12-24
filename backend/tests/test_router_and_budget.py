@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-import httpx
 import pytest
-import respx
 from pydantic import SecretStr
 
 from app.agents.prompts import CORE_SYSTEM_PROMPT, sanitize_assistant_output
 from app.llm.budget import TokenEstimator, pack_context
-from app.llm.client import GROQ_CHAT_URL, GroqClient
+from app.llm.client import GroqClient
 from app.llm.key_pool import KeyPool
 from app.llm.registry import load_model_registry
 from app.llm.router import MessageRouter
@@ -25,7 +22,7 @@ async def test_router_greetings_stay_on_fast_without_llm_call() -> None:
     registry = load_model_registry(MODELS_YAML)
     pool = KeyPool({"k1": SecretStr("fake-" + "key-1")}, registry)
     groq = GroqClient(pool, registry)
-    router = MessageRouter(groq)
+    router = MessageRouter()
 
     # No respx mock registered -> proves classifier was NOT called for smalltalk
     plan = await router.route("Hey there!", active_persona="critic")
@@ -39,7 +36,7 @@ async def test_router_greetings_stay_on_fast_without_llm_call() -> None:
 
 @pytest.mark.asyncio
 async def test_router_slash_and_one_off_persona_override() -> None:
-    router = MessageRouter(None)
+    router = MessageRouter()
 
     slash_plan = await router.route("/persona mentor", active_persona="assistant")
     assert slash_plan.handler == "slash"
@@ -56,41 +53,25 @@ async def test_router_slash_and_one_off_persona_override() -> None:
 
 
 @pytest.mark.asyncio
-async def test_router_classifier_escalates_plan_schedule_to_max() -> None:
-    registry = load_model_registry(MODELS_YAML)
-    pool = KeyPool({"k1": SecretStr("fake-" + "key-1")}, registry)
-    groq = GroqClient(pool, registry)
-    router = MessageRouter(groq)
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Mark it completed", "Is it done?", "Did u do it?", "Shift the task date",
+        "Clear all projects", "Hows tyhe weather looking for tomorrow?",
+        "Im sad, bcoz i have no job",
+        "Okay on my device how do I add microphone permission?", "Let's have it at 11 am",
+    ],
+)  # fmt: skip
+async def test_every_real_request_gets_tools_without_a_model_deciding(said: str) -> None:
+    plan = await MessageRouter().route(said)
+    assert (plan.handler, plan.tier, plan.toolset) == ("llm", "max", "all")
 
-    classifier_json = json.dumps(
-        {
-            "intent": "plan_schedule",
-            "complexity": "high",
-            "needs_retrieval": True,
-            "toolset": "planner",
-            "followup": False,
-        }
-    )
 
-    with respx.mock(assert_all_called=True) as mock:
-        mock.post(GROQ_CHAT_URL).mock(
-            return_value=httpx.Response(
-                200,
-                json={
-                    "choices": [{"message": {"content": classifier_json}}],
-                    "usage": {"prompt_tokens": 60, "completion_tokens": 20},
-                },
-            )
-        )
-        plan = await router.route(
-            "Plan my entire sprint and schedule deep work blocks for next week",
-            active_persona="assistant",
-        )
-
-    assert plan.tier == "max"
-    assert plan.intent == "plan_schedule"
-    assert plan.needs_retrieval is True
-    await groq.close()
+@pytest.mark.asyncio
+async def test_old_conversations_are_searched_only_when_asked_about() -> None:
+    router = MessageRouter()
+    assert (await router.route("What did we decide last time?")).needs_retrieval
+    assert not (await router.route("Move my lab to four")).needs_retrieval
 
 
 def test_pack_context_trims_lowest_priority_first_and_keeps_core_and_top_facts() -> None:

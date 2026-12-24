@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  KeyboardAvoidingView,
   Modal,
   Pressable,
   ScrollView,
@@ -9,6 +8,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useTimezone } from '@/api/queries/profile';
@@ -222,7 +222,7 @@ export function TaskDetailModal({
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <KeyboardAvoidingView style={styles.backdrop} behavior="padding">
+      <KeyboardAvoidingView style={styles.backdrop} behavior="padding" automaticOffset>
         <View style={styles.sheet}>
           <View style={styles.header}>
             <Text style={styles.headerTitle}>{task ? 'Edit Item' : 'New Task / Commitment'}</Text>
@@ -498,6 +498,9 @@ const styles = StyleSheet.create({
     justifyContent: 'flex-end',
   },
   sheet: {
+    width: '100%',
+    maxWidth: 680,
+    alignSelf: 'center',
     maxHeight: '92%',
     backgroundColor: colors.surface,
     borderTopLeftRadius: 20,

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { confirmAction, rejectAction, undoAction } from '@/api/chat';
@@ -53,6 +53,8 @@ export function ActionCard({ card }: ActionCardProps) {
     typeof card.args?.append_notes === 'string';
 
   const [status, setStatus] = useState(card.status);
+  // A typed “yes”, another device, or the server can settle this card too.
+  useEffect(() => { setStatus(card.status); }, [card.status]);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(initialDraft);
   const [busy, setBusy] = useState(false);
@@ -102,6 +104,7 @@ export function ActionCard({ card }: ActionCardProps) {
       });
     } catch (err) {
       showToast({ message: err instanceof Error ? err.message : 'Confirm failed' });
+      invalidateDomainCaches(); // It may have expired or been settled already.
     } finally {
       setBusy(false);
     }

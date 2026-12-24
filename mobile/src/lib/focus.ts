@@ -24,6 +24,7 @@ export function readFocus(json: string): FocusState {
 const USUAL = [
   'com.instagram.android', 'com.google.android.youtube', 'com.facebook.katana', 'com.snapchat.android',
   'com.twitter.android', 'com.reddit.frontpage', 'com.netflix.mediaclient', 'in.startv.hotstar',
+  'site:youtube', 'site:instagram', 'site:facebook', 'site:x', 'site:reddit', 'site:netflix',
   'com.discord', 'com.pinterest', 'com.linkedin.android', 'com.jio.media.ondemand', 'com.roblox.client',
 ];
 export const suggestApps = (installed: { id: string }[]) => installed.filter(a => USUAL.includes(a.id)).map(a => a.id);

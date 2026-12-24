@@ -13,19 +13,9 @@ from app.llm.router import ToolsetName
 LOW_RISK_CREATE_TOOLS = frozenset(
     {"create_task", "create_event", "create_project", "append_to_project"}
 )
-DIRECT_TOOLS = LOW_RISK_CREATE_TOOLS | {
-    "update_task",
-    "complete_task",
-    "delete_task",
-    "restore_task",
-    "update_event",
-    "delete_event",
-    "log_food",
-    "log_health",
-    "delete_health_log",
-    "save_note",
-}
-SINGLE_DELETE_TOOLS = frozenset({"delete_task", "delete_event"})
+SINGLE_DELETE_TOOLS = frozenset(
+    {"delete_task", "delete_event", "delete_project", "delete_note", "delete_news_source"}
+)
 
 
 class DashboardOverviewArgs(BaseModel):
@@ -242,6 +232,7 @@ class UpdateProfileSettingsArgs(BaseModel):
     quiet_hours_enabled: bool | None = None
     quiet_hours_start: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
     quiet_hours_end: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}$")
+    home_city: str | None = Field(default=None, max_length=80)
 
 
 class SearchMemoryArgs(BaseModel):
@@ -271,7 +262,7 @@ class ForgetArgs(BaseModel):
 class GetEmailDigestArgs(BaseModel):
     importance: Literal["high", "normal", "low"] | None = None
     sender_query: str | None = Field(default=None, max_length=120)
-    limit: int = Field(default=10, ge=1, le=10)
+    limit: int = Field(default=10, ge=1, le=20)
 
 
 class ReadEmailArgs(BaseModel):
@@ -290,7 +281,7 @@ class WebSearchArgs(BaseModel):
 
 
 class DeleteManyArgs(BaseModel):
-    kind: Literal["task", "event"]
+    kind: Literal["task", "event", "project"]
     ids: list[str] = Field(min_length=1, max_length=50)
 
 
@@ -335,6 +326,48 @@ class ListNotesArgs(BaseModel):
     limit: int = Field(default=5, ge=1, le=10)
 
 
+class UpdateNoteArgs(BaseModel):
+    note_id: str = Field(min_length=1)
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    summary: str | None = Field(default=None, min_length=1, max_length=600)
+    add_point: str | None = Field(default=None, min_length=1, max_length=300)
+
+
+class NoteIdArgs(BaseModel):
+    note_id: str = Field(min_length=1)
+
+
+class WeatherArgs(BaseModel):
+    place: str | None = Field(default=None, max_length=80)
+
+
+class AppControlArgs(BaseModel):
+    action: Literal[
+        "open_microphone_permission",
+        "open_notification_permission",
+        "start_listening",
+        "stop_listening",
+        "open_health",
+        "open_focus",
+        "open_notes",
+        "open_mail",
+        "open_calendar",
+        "open_tasks",
+        "open_projects",
+        "open_settings",
+    ]
+
+
+GroupName = Literal[
+    "tasks", "calendar", "projects", "health", "focus", "notes", "mail", "news", "memory",
+    "settings", "web",
+]  # fmt: skip
+
+
+class OpenToolsArgs(BaseModel):
+    groups: list[GroupName] = Field(min_length=1, max_length=4)
+
+
 class StartFocusArgs(BaseModel):
     minutes: int = Field(ge=5, le=480)
     strict: bool = False
@@ -347,6 +380,11 @@ class SetAppLimitArgs(BaseModel):
 
 
 TOOL_ARG_MODELS: dict[str, type[BaseModel]] = {
+    "open_tools": OpenToolsArgs,
+    "app_control": AppControlArgs,
+    "get_weather": WeatherArgs,
+    "update_note": UpdateNoteArgs,
+    "delete_note": NoteIdArgs,
     "delete_many": DeleteManyArgs,
     "undo_last_change": EmptyArgs,
     "log_food": LogFoodArgs,
@@ -399,7 +437,7 @@ TOOL_ARG_MODELS: dict[str, type[BaseModel]] = {
 }
 
 # Carried out by the phone, not the database. They only tighten or end the user's own rules.
-DEVICE_TOOLS = frozenset({"start_focus", "stop_focus", "set_app_limit"})
+DEVICE_TOOLS = frozenset({"start_focus", "stop_focus", "set_app_limit", "app_control"})
 
 WRITE_TOOLS = frozenset(
     {
@@ -408,6 +446,8 @@ WRITE_TOOLS = frozenset(
         "log_health",
         "delete_health_log",
         "save_note",
+        "update_note",
+        "delete_note",
         "create_task",
         "update_task",
         "complete_task",
@@ -433,8 +473,22 @@ WRITE_TOOLS = frozenset(
 )
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
-    "delete_many": "Delete several tasks or events at once. The user confirms first.",
-    "undo_last_change": "Undo your most recent change to tasks, events, notes, or health logs.",
+    "open_tools": (
+        "Get the tools for another part of the app when the ones you have can't do the job. "
+        "Never tell the user you can't do something before trying this."
+    ),
+    "app_control": (
+        "Act on this device: open a screen or a permission page, or turn Hey Jarvis listening on "
+        "or off."
+    ),
+    "get_weather": "Today's weather and a 5-day forecast. Leave place empty for the home city.",
+    "update_note": "Rename a saved note, change its summary, or add a point. note_id: list_notes.",
+    "delete_note": "Delete one saved note by note_id from list_notes.",
+    "delete_many": (
+        'Delete several tasks, events, or projects at once. Pass ids, or ["all"]. The user '
+        "confirms first."
+    ),
+    "undo_last_change": "Undo your most recent change.",
     "log_food": (
         "Log what the user ate. Use Indian dish names and units (roti, katori, plate, glass, g). "
         "Give your kcal and macro estimate for the whole amount of each item."
@@ -447,10 +501,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "delete_health_log": "Delete one wrong health entry by log_id from get_health_summary.",
     "save_note": "Save an idea or note. Pass everything the user said about it, not a summary.",
     "list_notes": "Find saved notes and ideas, newest first.",
-    "get_app_usage": "Phone screen time, pickups, and minutes per app for recent days.",
-    "start_focus": "Block distracting apps on the phone for some minutes. strict cannot be ended.",
-    "stop_focus": "End the current focus session on the phone.",
-    "set_app_limit": "Set a daily limit in minutes for one phone app. 0 removes the limit.",
+    "get_app_usage": "Screen time per app for recent days: phone, and computer under desktop.",
+    "start_focus": "Block distracting apps on this device for a while. strict cannot end early.",
+    "stop_focus": "End the current focus session on this device.",
+    "set_app_limit": "Set a daily limit in minutes for one app on this device. 0 removes it.",
     "get_dashboard_overview": (
         "Fetch full user dashboard snapshot: profile/timezone, ALL projects (up to 50), "
         "tasks, upcoming events, and recent mail summary."
@@ -458,12 +512,13 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "list_tasks": "List user's tasks/commitments (up to 50, optionally filtered or deleted).",
     "get_task": "Get full details (including notes, tags, recurrence, schedule) of a task.",
     "create_task": (
-        "Create a task or commitment (owed_by_me/owed_to_me), optionally with notes, "
-        "schedule, project_id, recurrence, or remind_offsets."
+        "Create something to do, or a commitment. due_at is local: 2026-12-24T17:00, or "
+        "2026-12-24 for a day with no time. A thing over several days uses scheduled_start and "
+        "scheduled_end."
     ),
     "update_task": (
-        "Update any single parameter or notes/brief on a task by task_id "
-        "(use notes to replace, append_notes to append, clear_fields to clear)."
+        "Change a task: rename, move, set its date or time, link a project, mark in progress, "
+        "edit notes (append_notes adds)."
     ),
     "complete_task": "Mark a task done by task_id.",
     "delete_task": "Soft-delete a task by task_id.",
@@ -471,24 +526,23 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "list_events": "List calendar events/meetings in optional UTC range or project_id (up to 50).",
     "get_event": "Get full details (including description/meeting notes) of an event.",
     "create_event": (
-        "Create a calendar event/meeting (ISO-8601 start_at/end_at with offset or UTC), "
-        "including description/notes, location, project_id, recurrence, and remind_offsets."
+        "Put something with a start time or a place on the calendar. Local times: "
+        "2026-12-24T14:00. For whole days set all_day and pass the first and last date."
     ),
     "update_event": (
-        "Update any single parameter of a calendar meeting/event by event_id "
-        "(title, start_at, end_at, all_day, location, description/notes, append_notes, "
-        "recurrence, remind_offsets, project_id, or clear_fields)."
+        "Change a calendar event: move, rename, place, notes, reminders, project. A new start_at "
+        "alone keeps its length."
     ),
     "delete_event": "Soft-delete a calendar event by event_id.",
     "find_free_slots": "Find free time slots on YYYY-MM-DD in the user's timezone.",
-    "list_projects": "List ALL projects (up to 50, active by default or include_archived=true).",
+    "list_projects": "List all projects, up to 50.",
     "get_project": "Get project properties, content blocks, linked tasks, and linked events.",
     "create_project": (
         "Create a single project page (reuses existing active project if same title exists; "
         "never call twice for one project). Optionally accepts initial_notes."
     ),
     "update_project": "Update project title, status, priority, icon, due_date, tags, or archived.",
-    "delete_project": "Archive/remove a project by project_id.",
+    "delete_project": "Remove one project (it goes to the archive).",
     "append_to_project": "Append a text/todo/bullet/h2/quote/callout block to a project.",
     "update_project_block": "Edit an existing project block's text, type, or todo checked state.",
     "delete_project_block": "Delete a block from a project by block_id.",
@@ -498,7 +552,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "remember": "Store a durable user fact.",
     "forget": "Delete matching stored user facts.",
     "get_email_digest": (
-        "Fetch recent stored email digests (<= 10, no raw bodies, importance/sender filter)."
+        "Summaries of recent mail, newest first, up to 20. Checks Gmail first if it is out of date."
     ),
     "read_email": (
         "On-demand quarantined read of a single email by gmail_message_id (no body persisted)."
@@ -511,7 +565,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "toggle_news_source": "Enable or disable a news source by source_id.",
     "delete_news_source": "Delete a news source by source_id.",
     "get_profile_settings": "Get user profile, timezone, quiet hours, and news topics.",
-    "update_profile_settings": "Update display_name, timezone, news_topics, or quiet hours.",
+    "update_profile_settings": "Set display_name, timezone, home_city, news_topics, quiet hours.",
     "web_search": (
         "Search the live web (20s cap), returning numbered sources and evidence digest."
     ),
@@ -549,6 +603,11 @@ PLANNER_TOOLS = frozenset(
 )
 INFO_TOOLS = frozenset(
     {
+        "open_tools",
+        "app_control",
+        "get_weather",
+        "update_note",
+        "delete_note",
         "log_food",
         "log_health",
         "get_health_summary",
@@ -582,45 +641,37 @@ INFO_TOOLS = frozenset(
 # half of the provider's per-minute token limit, which made longer requests fail.
 TOOL_GROUPS: dict[str, frozenset[str]] = {
     "tasks": frozenset(
-        {
-            "list_tasks", "create_task", "update_task", "complete_task", "delete_task",
-            "restore_task", "delete_many", "undo_last_change",
-        }
+        {"list_tasks", "get_task", "create_task", "update_task", "complete_task", "delete_task",
+         "restore_task"}
     ),
     "calendar": frozenset(
-        {
-            "list_events", "create_event", "update_event", "delete_event", "find_free_slots",
-            "delete_many", "undo_last_change",
-        }
+        {"list_events", "get_event", "create_event", "update_event", "delete_event",
+         "find_free_slots"}
     ),
     "projects": frozenset(
-        {
-            "list_projects", "get_project", "create_project", "update_project", "delete_project",
-            "append_to_project", "update_project_block", "delete_project_block", "list_tasks",
-            "create_task",
-        }
+        {"list_projects", "get_project", "create_project", "update_project", "delete_project",
+         "append_to_project", "update_project_block", "delete_project_block"}
     ),
-    "health": frozenset(
-        {
-            "log_food", "log_health", "get_health_summary", "delete_health_log",
-            "undo_last_change",
-        }
-    ),
+    "health": frozenset({"log_food", "log_health", "get_health_summary", "delete_health_log"}),
     "focus": frozenset({"get_app_usage", "start_focus", "stop_focus", "set_app_limit"}),
-    "notes": frozenset({"save_note", "list_notes", "undo_last_change"}),
-    "mail": frozenset({"get_email_digest", "read_email", "create_task", "create_event"}),
+    "notes": frozenset({"save_note", "list_notes", "update_note", "delete_note"}),
+    "mail": frozenset({"get_email_digest", "read_email"}),
     "news": frozenset(
-        {
-            "get_news", "list_news_sources", "add_news_source", "toggle_news_source",
-            "delete_news_source",
-        }
+        {"get_news", "list_news_sources", "add_news_source", "toggle_news_source",
+         "delete_news_source"}
     ),
-    "memory": frozenset(
-        {"search_memory", "remember", "forget", "list_memory_facts", "update_memory_fact"}
-    ),
-    "settings": frozenset({"get_profile_settings", "update_profile_settings"}),
-    "web": frozenset({"web_search"}),
+    "memory": frozenset({"remember", "forget", "list_memory_facts", "update_memory_fact"}),
+    "settings": frozenset({"get_profile_settings", "update_profile_settings", "app_control"}),
+    "web": frozenset({"web_search", "get_weather"}),
 }  # fmt: skip
+# Always there, so "mark it done" or "move it to 5" never lacks a tool. The model opens the rest.
+CORE_TOOLS = frozenset(
+    {
+        "create_task", "update_task", "complete_task", "delete_task", "create_event",
+        "update_event", "delete_event", "delete_many", "undo_last_change", "search_memory",
+        "open_tools",
+    }
+)  # fmt: skip
 _GROUP_WORDS: dict[str, str] = {
     "tasks": r"tasks?|to-?dos?|remind(?:er|ers)?|deadlines?|due|commitments?|promised|finish(?:ed)?"
     r"|done|complete[d]?|assignments?|priorit\w+|undo|pending",
@@ -632,13 +683,15 @@ _GROUP_WORDS: dict[str, str] = {
     r"protein|carbs?|macros?|water|drank|drink|glass(?:es)?|litres?|ml|workouts?|exercis\w+|gym|"
     r"ran|run|walk\w*|steps|yoga|weigh\w*|kgs?|slept|sleep|diet|nutrition|health",
     "focus": r"focus|distract\w*|screen ?time|scroll\w*|doom\w*|app usage|usage|instagram|"
-    r"youtube|reels|shorts|phone|limit|pickups?|procrastinat\w*|block",
+    r"youtube|reels|shorts|limit|pickups?|procrastinat\w*|block",
     "notes": r"notes?|ideas?|jot|brain ?dump|wrote down|save this",
     "mail": r"mails?|emails?|inbox|gmail",
     "news": r"news|headlines?",
     "memory": r"remember|forget|memory|facts?|you know about me|told you",
-    "settings": r"settings?|timezone|quiet hours",
-    "web": r"search|google|look up|web|online|latest|price of|who won|weather",
+    "settings": r"settings?|timezone|quiet hours|permissions?|microphone|mic|notifications?|enable|"
+    r"listening|my city",
+    "web": r"search|google|look up|web|online|latest|price of|who won|weather|rain\w*|forecast|"
+    r"temperature|umbrella",
 }
 _GROUP_RES = {name: re.compile(rf"\b(?:{words})\b", re.I) for name, words in _GROUP_WORDS.items()}
 
@@ -652,16 +705,14 @@ LOCKED_TOOLS = frozenset(
 )  # fmt: skip
 
 
-def select_tool_names(text: str, previous: str = "", *, max_groups: int = 3) -> frozenset[str]:
-    """Pick the tool groups a request mentions. A bare follow-up uses the previous message."""
-    counts = {name: len(rx.findall(text)) for name, rx in _GROUP_RES.items()}
-    if not any(counts.values()):
-        counts = {name: len(rx.findall(previous)) for name, rx in _GROUP_RES.items()}
-    ranked = sorted((n for n, c in counts.items() if c), key=lambda n: -counts[n])[:max_groups]
-    names: frozenset[str] = frozenset()
-    for group in ranked or ["tasks", "calendar"]:
-        names |= TOOL_GROUPS[group]
-    return names
+def select_tool_names(text: str, previous: str = "", *, max_groups: int = 2) -> frozenset[str]:
+    """The core tools plus the parts of the app this message or the one before it is about."""
+    score = {
+        name: 2 * len(rx.findall(text)) + len(rx.findall(previous))
+        for name, rx in _GROUP_RES.items()
+    }
+    ranked = sorted((n for n, c in score.items() if c), key=lambda n: -score[n])[:max_groups]
+    return CORE_TOOLS.union(*(TOOL_GROUPS[g] for g in ranked)) if ranked else CORE_TOOLS
 
 
 def _clean_schema_node(node: dict[str, Any]) -> dict[str, Any]:
@@ -686,14 +737,8 @@ def _clean_schema_node(node: dict[str, Any]) -> dict[str, Any]:
         "type",
         "description",
         "enum",
-        "minimum",
-        "maximum",
-        "minLength",
-        "maxLength",
         "pattern",
-        "minItems",
-        "maxItems",
-    )
+    )  # Limits are enforced when the call arrives, so they need not use up tokens here.
     for k in keep_keys:
         if k in working:
             cleaned[k] = working[k]
@@ -780,24 +825,45 @@ def classify_write_risk(
     """Write gating policy (HARD-04, revised 24 Dec 2026 at the owner's request):
     - Tainted turns (untrusted content in context) ALWAYS require Confirm ('high').
     - Email-derived writes ALWAYS require Confirm ('high').
-    - The user's own calendar, task, note, and health requests apply at once, with Undo.
+    - The user's own requests apply at once, with Undo. Asking "Confirm?" for every small change
+      left them half done.
     - delete_many ALWAYS requires Confirm. run_tool_loop also escalates two or more single
-      deletes in one turn, so a bulk delete cannot be split up to avoid the question.
-    - Project deletes, memory, news source, and settings changes still require Confirm.
+      deletes in one turn, and forgetting several facts, so a bulk delete can't be split up.
     """
-    if tainted or source != "chat":
+    if tainted or source != "chat" or tool_name == "delete_many":
         return "high"
-    if tool_name in DIRECT_TOOLS:
-        return "low"
-    return "high"
+    return "low"
 
 
 def compact_tool_result(data: Any, *, max_tokens: int = 1200) -> str:
-    """Cap lists at 50 items and truncate serialized JSON cleanly within budget."""
+    """Fit a result into the budget by leaving out whole items, never by cutting JSON in half."""
+    max_chars = int(max_tokens * 3.5)
     if isinstance(data, list):
         data = data[:50]
-    raw = json.dumps(data, ensure_ascii=True, default=str)
-    max_chars = int(max_tokens * 3.5)
-    if len(raw) <= max_chars:
-        return raw
-    return raw[: max_chars - 15] + '... [trimmed]"}'
+    raw = json.dumps(data, ensure_ascii=False, default=str)
+    while len(raw) > max_chars:
+        lists = (
+            [data]
+            if isinstance(data, list)
+            else [v for v in data.values() if isinstance(v, list)]
+            if isinstance(data, dict)
+            else []
+        )
+        longest = max(lists, key=len, default=[])
+        if len(longest) < 2:
+            return raw[: max_chars - 15] + "... [trimmed]"
+        keep = max(1, int(len(longest) * min(0.9, max_chars / len(raw))))
+        dropped = [x for x in longest[keep:] if not (isinstance(x, dict) and "more" in x)]
+        before = sum(int(x["more"]) for x in longest if isinstance(x, dict) and set(x) == {"more"})
+        trimmed = [*longest[:keep], {"more": len(dropped) + before}]
+        if isinstance(data, list):
+            data = trimmed
+        else:
+            data = {k: (trimmed if v is longest else v) for k, v in data.items()}
+        if len(trimmed) >= len(longest):
+            return (
+                json.dumps(data, ensure_ascii=False, default=str)[: max_chars - 15]
+                + "... [trimmed]"
+            )
+        raw = json.dumps(data, ensure_ascii=False, default=str)
+    return raw

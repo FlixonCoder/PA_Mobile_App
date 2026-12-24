@@ -20,7 +20,7 @@ async def list_calendar_window(
             "deleted_at": "is.null",
             "start_at": f"lt.{end.astimezone(UTC).isoformat()}",
             "or": f"(end_at.gt.{start.astimezone(UTC).isoformat()},recurrence.not.is.null)",
-            "select": "id,title,start_at,end_at,all_day,recurrence",
+            "select": "id,title,start_at,end_at,all_day,recurrence,location",
             "order": "start_at.desc",
             "limit": "101",
         },

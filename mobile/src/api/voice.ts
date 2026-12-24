@@ -3,12 +3,13 @@ import { Platform } from 'react-native';
 
 import { apiBaseUrl } from '@/api/backend';
 import { supabase } from '@/api/supabase';
+import { desktop } from '@/lib/desktop';
 
 /** Give the phone's voice service its own limited credential. It lasts 30 days and renews here. */
 export async function startVoiceSession(): Promise<string> {
   const { data } = await supabase.auth.getSession();
   if (!data.session) throw new Error('Sign in again to talk to Jarvis.');
-  if (!apiBaseUrl.startsWith('https://')) throw new Error('Connect a secure backend first.');
+  if (!apiBaseUrl.startsWith('https://') && !desktop) throw new Error('Connect a secure backend first.');
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 65000);
   try {
@@ -46,7 +47,7 @@ export async function transcribeRecording(uri: string, signal: AbortSignal): Pro
     method: 'POST',
     headers: {
       Authorization: 'Bearer ' + data.session.access_token,
-      'Content-Type': web ? 'audio/webm' : uri.endsWith('.wav') ? 'audio/wav' : 'audio/mp4',
+      'Content-Type': uri.startsWith('data:audio/wav') ? 'audio/wav' : web ? 'audio/webm' : uri.endsWith('.wav') ? 'audio/wav' : 'audio/mp4',
     },
     signal, body,
   });

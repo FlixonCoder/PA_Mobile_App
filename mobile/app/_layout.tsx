@@ -6,6 +6,7 @@ import { Stack, useRootNavigationState, useRouter, useSegments } from 'expo-rout
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
+import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { isBackendConfigured, pingHealth } from '@/api/backend';
@@ -18,8 +19,8 @@ import {
   registerPushTokenForSession,
   subscribeToNotificationActions,
 } from '@/lib/notifications';
-import { nativeVoice } from '@/lib/nativeVoice';
-import { forgetPhone, setPushToken, syncPhone, syncReminders } from '@/lib/phoneSync';
+import { desktop, nativeVoice } from '@/lib/nativeVoice';
+import { DEFAULT_MAIL_TIMES, forgetPhone, setPushToken, syncPhone, syncReminders } from '@/lib/phoneSync';
 import { hydrateQueryCache, persistQueryCache } from '@/lib/queryPersistence';
 import { useUIStore } from '@/store/ui';
 
@@ -119,7 +120,7 @@ function AuthGate() {
       last = Date.now();
       const { data } = await supabase.from('profiles').select('settings').eq('user_id', userId).maybeSingle();
       const times = (data?.settings as { mail_check_times?: string[] } | null)?.mail_check_times;
-      const recovered = await syncPhone(userId, times);
+      const recovered = await syncPhone(userId, times ?? DEFAULT_MAIL_TIMES);
       if (recovered) {
         void queryClient.invalidateQueries({ queryKey: ['notes'] });
         useUIStore.getState().showToast({ message: 'Finished saving an idea you spoke earlier.' });
@@ -134,6 +135,19 @@ function AuthGate() {
     const sub = AppState.addEventListener('change', run);
     return () => sub.remove();
   }, [userId]);
+
+  useEffect(() => {
+    if (!desktop || !userId) return;
+    // The window is usually hidden, so it can't rely on being brought to the front to catch up.
+    const refresh = () => { void queryClient.invalidateQueries(); };
+    const offChanged = desktop.onChanged(refresh);
+    const offOpen = desktop.onOpen((path) => {
+      if (router.canDismiss()) router.dismissAll(); // Don't pile screens up in a window that is never closed.
+      router.navigate(path as '/focus');
+    });
+    const timer = setInterval(() => { void syncPhone(userId).then(refresh).catch(() => {}); }, 5 * 60_000);
+    return () => { offChanged(); offOpen(); clearInterval(timer); };
+  }, [router, userId]);
 
   useEffect(() => {
     if (initializing || !rootNavState?.key) return;
@@ -172,10 +186,12 @@ export default function RootLayout() {
   if (!loaded && !error) return <View style={styles.root} />;
   return (
     <SafeAreaProvider>
+      <KeyboardProvider>
       <QueryClientProvider client={queryClient}>
         <StatusBar style="light" />
         <AuthGate />
       </QueryClientProvider>
+      </KeyboardProvider>
     </SafeAreaProvider>
   );
 }

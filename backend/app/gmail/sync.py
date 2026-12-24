@@ -284,7 +284,12 @@ class GmailSyncService:
                         "from_addr": meta.from_addr,
                         "subject": meta.subject,
                         "received_at": meta.received_at,
-                        "importance": digest.importance,
+                        # A newsletter calling itself important isn't.
+                        "importance": (
+                            "normal"
+                            if digest.importance == "high" and digest.sender_type == "newsletter"
+                            else digest.importance
+                        ),
                         "summary": digest.summary,
                         "action_items": digest.action_items,
                         "deadlines": digest.deadlines,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
@@ -65,6 +66,23 @@ class StreamChunk:
 
 
 UsageCallback = Callable[[UsageEvent], Awaitable[None]]
+
+
+class MissingToolError(APIError):
+    """The model asked for a real tool that this request did not include."""
+
+    def __init__(self, tool: str) -> None:
+        super().__init__(502, "TOOL_NOT_LOADED", f"Tool {tool} was not loaded")
+        self.tool = tool
+
+
+def _missing_tool(resp: httpx.Response) -> str | None:
+    try:
+        text = str(resp.json()["error"]["message"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    found = re.search(r"attempted to call tool ['\"]?([\w.]+)['\"]? which was not in", text)
+    return found.group(1).split(".")[-1] if found else None
 
 
 def _extract_groq_error_info(resp: httpx.Response) -> tuple[str, str]:
@@ -246,9 +264,14 @@ class GroqClient:
         reasoning_effort: str | None = None,
         response_format: dict[str, Any] | None = None,
         tools: list[dict[str, Any]] | None = None,
+        raise_missing_tool: bool = False,
+        room: int | None = None,
     ) -> CompletionResult:
         tier_cfg = self._registry.get_tier(tier)
+        chain = list(tier_cfg.model_chain)
         cap_out = max_output if max_output is not None else tier_cfg.max_output
+        if room is not None:
+            cap_out = min(cap_out, room)
         working_messages = list(messages)
         active_tools = tools
         excluded_keys: set[str] = set()
@@ -257,14 +280,14 @@ class GroqClient:
         tool_retried = False
         server_retried = False
 
-        for _attempt in range(5):
+        for _attempt in range(6):
             est_in = self._estimator.estimate_messages(working_messages, model=tier_cfg.primary)
             if active_tools:
                 # Tool schemas count against the provider's token limit like any other input.
                 est_in += self._estimator.estimate_text(json.dumps(active_tools))
             try:
                 lease = await self._pool.acquire(
-                    tier_cfg.model_chain,
+                    chain,
                     est_in + cap_out,
                     lane=lane,
                     excluded_keys=excluded_keys,
@@ -442,6 +465,14 @@ class GroqClient:
                             error_code=err_code or "400",
                         )
                     )
+                    missing = _missing_tool(resp) if active_tools and raise_missing_tool else None
+                    if missing:
+                        raise MissingToolError(missing)
+                    if active_tools and err_code == "tool_use_failed" and tool_retried:
+                        # Twice wrong from this model. Let the next one try, still with tools.
+                        if len(chain) > 1:
+                            chain = chain[1:]
+                            continue
                     if active_tools and err_code == "tool_use_failed" and not tool_retried:
                         # The model wrote a malformed call. Asking again usually works, while
                         # dropping the tools would leave an assistant that can only talk.

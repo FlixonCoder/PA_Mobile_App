@@ -227,5 +227,5 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
   }, [mode, showToast]);
 
   return { level, preview, cycleVoice,
-    voiceName: voices[voiceIndex]?.label ?? 'Android default', voiceCount: voices.length, available: !!nativeVoice, mode, seconds, start, finish, speak, silence, speaking, autoRead, toggleRead, readReply };
+    voiceName: voices[voiceIndex]?.label ?? 'Default voice', voiceCount: voices.length, available: !!nativeVoice, mode, seconds, start, finish, speak, silence, speaking, autoRead, toggleRead, readReply };
 }

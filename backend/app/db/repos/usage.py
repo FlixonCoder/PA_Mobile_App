@@ -66,10 +66,10 @@ async def get_usage_today(
 
 
 async def get_user_daily_tokens(user_id: UUID, db: SupabaseRestClient) -> int:
-    """Return total input+output tokens recorded today (UTC) for one user."""
+    """Tokens used today (UTC) by one user. Cached input is free, so it isn't counted."""
     rows = await get_usage_today(user_id, db, include_all_users=False)
     total = 0
     for row in rows:
-        total += int(row.get("tokens_in") or 0)
-        total += int(row.get("tokens_out") or 0)
+        fresh = int(row.get("tokens_in") or 0) - int(row.get("cached_tokens") or 0)
+        total += max(0, fresh) + int(row.get("tokens_out") or 0)
     return total

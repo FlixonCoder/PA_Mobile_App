@@ -1,5 +1,9 @@
 import { requireOptionalNativeModule } from 'expo';
-import { AppState, PermissionsAndroid, Platform, type Permission } from 'react-native';
+import { AppState, Linking, PermissionsAndroid, Platform, type Permission } from 'react-native';
+
+import { desktop } from '@/lib/desktop';
+
+export { desktop };
 
 export type WakeState =
   'off' | 'loading' | 'armed' | 'command' | 'note' | 'thinking' | 'saving' | 'speaking';
@@ -15,7 +19,7 @@ export interface VoiceStatus {
   heard: string; answer: string;
 }
 
-interface AndroidVoice {
+export interface AndroidVoice {
   status(): VoiceStatus;
   muteWake(value: boolean): void;
   saveSession(base: string, token: string): Promise<void>;
@@ -60,8 +64,10 @@ interface AndroidVoice {
   openAccess(kind: AccessKind): void;
 }
 
-export const nativeVoice = Platform.OS === 'android'
-  ? requireOptionalNativeModule<AndroidVoice>('TabsVoice') : null;
+export const nativeVoice: AndroidVoice | null = Platform.OS === 'android'
+  ? requireOptionalNativeModule<AndroidVoice>('TabsVoice') : desktop;
+
+export const device = desktop ? 'computer' : 'phone';
 
 /** Expo wraps native errors in technical text. Keep only the sentence written for people. */
 export function plainError(e: unknown, fallback: string) {
@@ -71,15 +77,20 @@ export function plainError(e: unknown, fallback: string) {
 }
 
 export async function allowAudio(wake: boolean) {
+  if (desktop) return; // Windows asks when the microphone first opens.
   const permissions: Permission[] = [PermissionsAndroid.PERMISSIONS.RECORD_AUDIO];
   if (wake && Number(Platform.Version) >= 33) permissions.push(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
   for (const p of permissions) {
-    if (!await PermissionsAndroid.check(p) &&
-        await PermissionsAndroid.request(p) !== PermissionsAndroid.RESULTS.GRANTED) {
-      throw new Error(p === PermissionsAndroid.PERMISSIONS.RECORD_AUDIO
-        ? 'Allow microphone access in Android Settings to talk to Jarvis.'
-        : 'Allow notifications so you can always see and stop Jarvis.');
+    if (await PermissionsAndroid.check(p)) continue;
+    const answer = await PermissionsAndroid.request(p);
+    if (answer === PermissionsAndroid.RESULTS.GRANTED) continue;
+    const mic = p === PermissionsAndroid.PERMISSIONS.RECORD_AUDIO;
+    if (answer === PermissionsAndroid.RESULTS.NEVER_ASK_AGAIN) {
+      // Android won't show its prompt any more, so go to the page where it can be turned on.
+      void Linking.openSettings();
+      throw new Error(`Tap Permissions, turn on ${mic ? 'Microphone' : 'Notifications'}, then come back.`);
     }
+    throw new Error(mic ? 'Jarvis needs the microphone to hear you.' : 'Allow notifications so you can always see and stop Jarvis.');
   }
   // Android may resolve the permission request before resuming the activity.
   for (let i = 0; i < 30 && AppState.currentState !== 'active'; i++) {

@@ -154,9 +154,12 @@ def test_risk_classification_rules() -> None:
         assert classify_write_risk(tool, tainted=False, source="chat") == "low"
         assert classify_write_risk(tool, tainted=True, source="chat") == "high"
         assert classify_write_risk(tool, tainted=False, source="email") == "high"
-    # Bulk deletes and anything outside the planner still ask
-    for tool in ("delete_many", "delete_project", "forget", "update_profile_settings"):
-        assert classify_write_risk(tool, tainted=False, source="chat") == "high"
+    # So does everything else they ask for, now that all of it can be undone
+    for tool in ("delete_project", "forget", "update_profile_settings", "delete_note"):
+        assert classify_write_risk(tool, tainted=False, source="chat") == "low"
+        assert classify_write_risk(tool, tainted=True, source="chat") == "high"
+    # Bulk deletes always ask
+    assert classify_write_risk("delete_many", tainted=False, source="chat") == "high"
 
 
 @pytest.mark.security

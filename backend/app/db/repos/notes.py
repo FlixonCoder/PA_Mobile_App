@@ -47,3 +47,14 @@ async def soft_delete_note(user_id: UUID, db: SupabaseRestClient, note_id: str) 
         params={"user_id": f"eq.{user_id}", "id": f"eq.{note_id}"},
         payload={"deleted_at": datetime.now(UTC).isoformat()},
     )
+
+
+async def update_note(
+    user_id: UUID, db: SupabaseRestClient, note_id: str, payload: dict[str, Any]
+) -> dict[str, Any] | None:
+    rows = await db.update(
+        "notes",
+        params={"user_id": f"eq.{user_id}", "id": f"eq.{note_id}"},
+        payload={**payload, "updated_at": datetime.now(UTC).isoformat()},
+    )
+    return rows[0] if rows else None

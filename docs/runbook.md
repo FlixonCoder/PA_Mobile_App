@@ -101,7 +101,7 @@ Run once per month from `backend/`:
 ## 7. Deploy Backend (`Render`) & External 5-Minute Cron
 
 1. Push repository changes and connect to **Render** using `render.yaml` (`PYTHON_VERSION=3.12.9`, `OMP_NUM_THREADS=1`, single uvicorn worker).
-2. Configure all secret environment variables in Render Dashboard (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, `GROQ_KEY_1..5`, `TOKEN_ENC_KEY`, `TICK_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OWNER_USER_ID`, `DAILY_USER_TOKEN_QUOTA`).
+2. Configure all secret environment variables in Render Dashboard (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_JWT_SECRET`, `GROQ_KEY_1..5`, `TOKEN_ENC_KEY`, `TICK_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `OWNER_USER_ID`, `DAILY_TOKEN_LIMIT`).
 3. Set up an external 5-minute cron (GitHub Actions workflow or cron-job.org / UptimeRobot) calling:
    - `POST https://<your-render-service>.onrender.com/internal/tick`
    - Header: `X-Tick-Secret: <TICK_SECRET>`
@@ -110,11 +110,22 @@ Run once per month from `backend/`:
 
 ## 7a. Voice, Alarms & Focus Checks
 
+- **Microphone won't stay on in Android Settings:** the build is missing the permission. Version 2.0.0 had this fault. Install 2.0.1 or newer.
 - **Jarvis doesn't wake:** check the “Jarvis” notification is showing. If not, open the app and start listening. Set **Keen** in the radio menu for noisy rooms. Allow background use, and on Xiaomi, Oppo, Vivo, or Realme also turn on Autostart for tabs.
 - **“Voice session has expired”:** open the app once. To revoke every phone, use Settings → Sign out all devices.
 - **Reminders don't ring:** check the app's “Reminders” notification channel and Alarms & reminders access.
 - **Reels or Shorts not blocked after an app update:** those apps rename their internal views. Update the `players` list in `FocusGuard.kt`. App blocking and limits don't depend on it.
 - **Mail alerts:** Gmail must show as connected in Mail Digest. Urgent mail that hasn't been shown yet: `select subject, urgent_reason from email_digests where urgent and alerted_at is null;`
+
+---
+
+## 7b. Windows App Checks
+
+- **Build fails:** the last lines of the `Build Jarvis.cmd` window say why. It never changes the phone build, whose cache and settings are separate.
+- **Jarvis doesn't wake:** the tray menu must show “Listen for “Hey Jarvis”” ticked. Check Windows Settings → Privacy → Microphone → Let desktop apps access your microphone, and that the right microphone is the default.
+- **The shortcut does nothing:** another app may own it. Choose a different one in the radio menu.
+- **A site isn't blocked:** sites are matched by tab title. Update the patterns in `desktop/src/main/focus/sites.ts`.
+- **Start again:** quit Jarvis, delete `%APPDATA%\Jarvis`, and open it. This removes only this computer's sign-in, limits, and unsent ideas.
 
 ---
 

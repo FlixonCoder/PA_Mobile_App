@@ -6,6 +6,7 @@ from typing import Any
 from uuid import UUID
 
 from app.db.client import SupabaseRestClient
+from app.errors import APIError
 
 
 async def insert_health_log(
@@ -74,12 +75,15 @@ async def upsert_health_goals(
 async def list_usage_days(
     user_id: UUID, db: SupabaseRestClient, *, limit: int = 7
 ) -> list[dict[str, Any]]:
-    return await db.select(
-        "usage_days",
-        params={
-            "user_id": f"eq.{user_id}",
-            "order": "day.desc",
-            "limit": str(limit),
-            "select": "day,screen_min,pickups,distracting_min,focus_min,apps,updated_at",
-        },
-    )
+    params = {
+        "user_id": f"eq.{user_id}",
+        "order": "day.desc",
+        "limit": str(limit),
+        "select": "day,screen_min,pickups,distracting_min,focus_min,apps,desktop,updated_at",
+    }
+    try:
+        return await db.select("usage_days", params=params)
+    except APIError:
+        # Migration 0009 hasn't been run yet, so there is no computer column to read.
+        params["select"] = params["select"].replace("desktop,", "")
+        return await db.select("usage_days", params=params)

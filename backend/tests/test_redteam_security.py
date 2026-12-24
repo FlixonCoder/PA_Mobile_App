@@ -164,7 +164,7 @@ def _build_client(daily_quota: int = 80_000) -> tuple[TestClient, SecurityFakeDB
         supabase_jwt_secret=SecretStr(secret),
         groq_key_1=SecretStr("fake-" + "key-1"),
         owner_user_id=user_id,
-        daily_user_token_quota=daily_quota,
+        daily_token_limit=daily_quota,
     )
     app = create_app(settings)
     fake_db = SecurityFakeDB()
@@ -479,7 +479,7 @@ def test_rate_limit_20_messages_per_minute() -> None:
 
 
 @pytest.mark.security
-def test_daily_user_token_quota_soft_degrades_then_blocks_chat() -> None:
+def test_daily_token_limit_soft_degrades_then_blocks_chat() -> None:
     client, fake_db, secret, user_id = _build_client(daily_quota=1000)
     headers = _auth_header(secret, user_id)
     today_iso = datetime.now(UTC).isoformat()
@@ -489,18 +489,11 @@ def test_daily_user_token_quota_soft_degrades_then_blocks_chat() -> None:
         {"user_id": user_id, "ts": today_iso, "tokens_in": 700, "tokens_out": 150}
     )
 
-    sse_body = (
-        'data: {"choices":[{"delta":{"content":"Fast reply"}}]}\n\n'
-        'data: {"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":5}}\n\n'
-        "data: [DONE]\n\n"
-    )
     with client:
         with respx.mock(assert_all_called=True) as mock:
             mock.post(GROQ_CHAT_URL).mock(
                 return_value=httpx.Response(
-                    200,
-                    headers={"content-type": "text/event-stream"},
-                    content=sse_body.encode("utf-8"),
+                    200, json={"choices": [{"message": {"content": "Fast reply"}}]}
                 )
             )
             r_deg = client.post(
@@ -511,6 +504,7 @@ def test_daily_user_token_quota_soft_degrades_then_blocks_chat() -> None:
             assert r_deg.status_code == 200
             assert '"tier": "fast"' in r_deg.text
             assert '"degraded": true' in r_deg.text
+            assert "Fast reply" in r_deg.text
 
         # Exceed 100% quota -> chat returns DAILY_QUOTA_EXCEEDED, but /v1/usage & slash work
         fake_db.tables["llm_usage"].append(

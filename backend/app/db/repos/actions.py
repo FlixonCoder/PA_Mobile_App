@@ -140,3 +140,54 @@ async def list_recent_applied(
             "select": "id,summary,created_at,status",
         },
     )
+
+
+async def list_recent_actions(
+    user_id: UUID, db: SupabaseRestClient, *, limit: int = 8, message_id: str | None = None
+) -> list[dict[str, Any]]:
+    """The assistant's newest changes and questions, whatever came of them."""
+    params = {
+        "user_id": f"eq.{user_id}",
+        "order": "created_at.desc",
+        "limit": str(limit),
+        "select": "id,message_id,tool,summary,status,source,tainted,created_at",
+    }
+    if message_id:
+        params["message_id"] = f"eq.{message_id}"
+    return await db.select("pending_actions", params=params)
+
+
+# Tables whose changes are undone by putting the old values back.
+RESTORABLE: dict[str, tuple[str, tuple[str, ...]]] = {
+    "memory_fact": (
+        "memory_facts",
+        ("category", "statement", "entity", "importance", "confidence", "pinned",
+         "source_message_id"),
+    ),
+    "news_source": ("news_sources", ("name", "url", "topics", "adapter", "enabled")),
+    "project_block": ("project_blocks", ("project_id", "position", "type", "content")),
+    "note": ("notes", ("title", "summary", "points", "actions", "deleted_at")),
+    "profile": ("profiles", ("display_name", "timezone", "settings")),
+}  # fmt: skip
+
+
+async def restore_row(
+    user_id: UUID,
+    db: SupabaseRestClient,
+    entity_type: str,
+    entity_id: str,
+    before: dict[str, Any] | None,
+    after: dict[str, Any] | None,
+) -> None:
+    table, columns = RESTORABLE[entity_type]
+    where = {"user_id": f"eq.{user_id}"}
+    if entity_type != "profile":
+        where["id"] = f"eq.{entity_id}"
+    if before is None:
+        await db.delete(table, params=where)
+        return
+    old = {c: before[c] for c in columns if c in before}
+    if after is None:
+        await db.insert(table, {**old, "id": entity_id, "user_id": str(user_id)})
+    else:
+        await db.update(table, params=where, payload=old)

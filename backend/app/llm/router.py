@@ -1,15 +1,17 @@
-"""Rule + fast-tier classifier router (LLM-02, PERS-05, Arch §6.2)."""
+"""Deterministic message router (LLM-02, PERS-05, Arch §6.2).
+
+A small model used to sort messages first. When it guessed "no tools", the assistant could only
+talk about a change and never make it, so every real request now gets tools.
+"""
 
 from __future__ import annotations
 
-import json
 import re
 from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
 from app.agents.personas import PERSONA_DEFAULT_EFFORT, PersonaName, ReasoningEffort
-from app.llm.client import GroqClient
 from app.llm.registry import TierName
 
 IntentName = Literal[
@@ -68,25 +70,17 @@ _DAILY_QUESTIONS = {
     "which project should i focus on next": "/priorities",
 }
 _THINK_HARD_RE = re.compile(r"\bthink\s+hard\b", re.IGNORECASE)
-_DASHBOARD_KEYWORD_RE = re.compile(
-    r"\b(projects?|tasks?|todos?|to-?do|meetings?|calendars?|schedules?|events?|"
-    r"dashboards?|settings?|timezones?|quiet\s+hours?|memory|facts?|news|mails?|emails?|"
-    r"reminders?|notes?|briefings?|deadlines?|commitments?|link|ideas?|undo|cancel|"
-    r"resched\w*|remind|calories?|ate|eaten|breakfast|lunch|dinner|snacks?|water|drank|"
-    r"workouts?|exercis\w*|gym|weigh\w*|slept|sleep|protein|steps|focus|screen\s?time|"
-    r"instagram|youtube|scroll\w*|distract\w*)\b",
-    re.IGNORECASE,
+# Questions the planner can't answer but old conversations might.
+_RECALL_RE = re.compile(
+    r"\b(?:remember|recall|told you|i said|we (?:talked|discussed|decided|spoke)|last time|"
+    r"earlier|before|previously|you know about|who is|who's|my (?:goals?|preferences?|habits?|"
+    r"favou?rite|plan for)|what do i (?:like|want|think))\b",
+    re.I,
 )
-
-_CLASSIFIER_SYSTEM = (
-    "Classify the user message into compact JSON with keys: "
-    '{"intent": "smalltalk|personal_query|plan_schedule|manage_items|mail|'
-    'news|web_search|advice_reflect|other", '
-    '"complexity": "low|med|high", "needs_retrieval": boolean, '
-    '"toolset": "none|planner|info|all", "followup": boolean}. '
-    'Use toolset "all" whenever the user mentions projects, tasks, calendar, '
-    'meetings, dashboard data, settings, mail, news, memory, notes, ideas, food, water, '
-    'exercise, sleep, health, focus, or screen time. Return JSON only.'
+_PLAN_RE = re.compile(
+    r"\b(?:plan|organi[sz]e|prioriti[sz]e|resched\w*|rearrange|strategy|compare|review|brief|"
+    r"every|all my|each)\b",
+    re.I,
 )
 
 
@@ -120,30 +114,8 @@ def extract_persona_override(
     return default_persona, content.strip(), False
 
 
-def select_tier_from_classification(
-    *,
-    intent: IntentName,
-    complexity: ComplexityLevel,
-    persona: PersonaName,
-    toolset: ToolsetName,
-) -> TierName:
-    """Apply Architecture §6.2 tier routing rules."""
-    if intent == "smalltalk":
-        return "fast"
-    if complexity == "high" or toolset == "all" or intent == "plan_schedule":
-        return "max"
-    if intent == "advice_reflect" and persona in ("mentor", "critic"):
-        return "max"
-    if persona == "motivator":
-        return "mid"
-    return "mid"
-
-
 class MessageRouter:
-    """Routes incoming user messages using rules first and fast-tier classification second."""
-
-    def __init__(self, groq_client: GroqClient | None = None) -> None:
-        self._groq = groq_client
+    """Sends greetings to the small model, commands to their handler, and the rest to tools."""
 
     async def route(
         self,
@@ -214,83 +186,20 @@ class MessageRouter:
                 persona_overridden=overridden,
             )
 
-        intent: IntentName = "other"
-        complexity: ComplexityLevel = "med"
-        needs_retrieval = False
-        toolset: ToolsetName = "none"
-
-        if self._groq is not None and self._groq._pool.key_labels:
-            try:
-                res = await self._groq.complete(
-                    tier="fast",
-                    messages=[
-                        {"role": "system", "content": _CLASSIFIER_SYSTEM},
-                        {"role": "user", "content": cleaned[:600]},
-                    ],
-                    lane="interactive",
-                    purpose="router_classify",
-                    user_id=user_id,
-                    max_output=80,
-                    reasoning_effort="low",
-                    response_format={"type": "json_object"},
-                )
-                parsed = json.loads(res.content)
-                if isinstance(parsed, dict):
-                    raw_intent = parsed.get("intent")
-                    if raw_intent in (
-                        "smalltalk",
-                        "personal_query",
-                        "plan_schedule",
-                        "manage_items",
-                        "mail",
-                        "news",
-                        "web_search",
-                        "advice_reflect",
-                        "other",
-                    ):
-                        intent = raw_intent
-                    raw_comp = parsed.get("complexity")
-                    if raw_comp in ("low", "med", "high"):
-                        complexity = raw_comp
-                    needs_retrieval = bool(parsed.get("needs_retrieval", False))
-                    raw_tools = parsed.get("toolset")
-                    if raw_tools in ("none", "planner", "info", "all"):
-                        toolset = raw_tools
-                if intent == "mail":
-                    needs_retrieval = True
-                    if toolset == "none":
-                        toolset = "info"
-                elif intent == "news":
-                    needs_retrieval = True
-                    if toolset == "none":
-                        toolset = "info"
-                elif intent == "web_search":
-                    if toolset == "none":
-                        toolset = "info"
-            except Exception:
-                # Safe deterministic fallback if classifier fails
-                intent = "advice_reflect" if effective_persona in ("mentor", "critic") else "other"
-
-        tier = select_tier_from_classification(
-            intent=intent,
-            complexity=complexity,
-            persona=effective_persona,
-            toolset=toolset,
-        )
-        if toolset == "none" and _DASHBOARD_KEYWORD_RE.search(cleaned):
-            toolset = "all"
-            if tier == "fast":
-                tier = "mid"
-        if tier == "fast":
+        planning = bool(_PLAN_RE.search(cleaned)) or len(cleaned) > 280
+        # The larger model picks tools far more reliably, and one good turn costs less than three
+        # bad ones. The key pool falls back to smaller models when it is busy.
+        tier: TierName = "max"
+        if not planning and effort != "high":
             effort = "low"
 
         return RoutePlan(
             handler="llm",
             tier=tier,
-            intent=intent,
-            complexity=complexity,
-            needs_retrieval=needs_retrieval,
-            toolset=toolset,
+            intent="plan_schedule" if planning else "manage_items",
+            complexity="high" if planning else "med",
+            needs_retrieval=bool(_RECALL_RE.search(cleaned)),
+            toolset="all",
             reasoning_effort=effort,
             effective_persona=effective_persona,
             cleaned_content=cleaned,

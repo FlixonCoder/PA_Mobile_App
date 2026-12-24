@@ -1,0 +1,37 @@
+appId: cloud.trixon.jarvis
+productName: Jarvis
+copyright: Junaid Khan
+directories:
+  output: release
+  buildResources: assets
+files:
+  - build/**
+  - assets/**
+  - models/**
+  - package.json
+  - "!**/*.map"
+  - "!node_modules/koffi/{doc,vendor}/**"
+asar: true
+npmRebuild: false # koffi arrives compiled, so no C++ tools are needed.
+asarUnpack:
+  # Windows can only load these from real files.
+  - node_modules/koffi/**
+  - node_modules/@koromix/**
+electronLanguages: [en-US, en-GB]
+afterPack: scripts/check-package.mjs
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: assets/icon.ico
+  signExecutable: false # There is no signing certificate. Windows may warn once. See README.md.
+nsis:
+  oneClick: true
+  perMachine: false
+  createDesktopShortcut: always
+  shortcutName: Jarvis
+  runAfterFinish: true
+  artifactName: Jarvis-Setup.${ext}
+  # Uninstalling also removes the sign-in and voice key saved on this computer.
+  deleteAppDataOnUninstall: true
+publish: null

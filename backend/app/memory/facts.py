@@ -253,15 +253,22 @@ async def forget_matching_facts(
     db: SupabaseRestClient,
 ) -> int:
     """Delete active facts matching the query substring (MEM-03)."""
+    removed = 0
+    for fact in await find_matching_facts(user_id, query, db=db):
+        if await delete_fact(user_id, db, str(fact["id"])):
+            removed += 1
+    return removed
+
+
+async def find_matching_facts(
+    user_id: UUID, query: str, *, db: SupabaseRestClient
+) -> list[dict[str, Any]]:
     q = query.strip().lower()
     if not q:
-        return 0
-    active = await list_active_facts(user_id, db, limit=100)
-    removed = 0
-    for fact in active:
-        stmt = str(fact.get("statement") or "").lower()
-        ent = str(fact.get("entity") or "").lower()
-        if q in stmt or (ent and q in ent):
-            if await delete_fact(user_id, db, str(fact["id"])):
-                removed += 1
-    return removed
+        return []
+    return [
+        fact
+        for fact in await list_active_facts(user_id, db, limit=100)
+        if q in str(fact.get("statement") or "").lower()
+        or q in str(fact.get("entity") or "").lower()
+    ]

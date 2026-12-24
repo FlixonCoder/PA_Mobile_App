@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -13,10 +14,13 @@ from pydantic import ValidationError
 
 from app.agents.agenda import calendar_window
 from app.agents.calendar_math import detect_event_conflicts, find_free_slots
+from app.agents.live import tidy
+from app.agents.refs import KIND_OF, resolve, rows_of, short
 from app.agents.tools import (
     DEVICE_TOOLS,
     SINGLE_DELETE_TOOLS,
     TOOL_ARG_MODELS,
+    TOOL_GROUPS,
     allowed_tool_names,
     classify_write_risk,
     compact_tool_result,
@@ -24,18 +28,22 @@ from app.agents.tools import (
     is_write_tool,
     select_tool_names,
 )
+from app.agents.when import clean_input, date_problem, is_day_only, now_in, say_day, to_local
 from app.db.client import SupabaseRestClient
 from app.db.repos.actions import (
     create_pending_action,
     get_audit_log_for_action,
     get_pending_action,
     insert_audit_log,
+    list_recent_actions,
     list_recent_applied,
+    restore_row,
     update_pending_action,
 )
-from app.db.repos.gmail import list_email_digests
+from app.db.repos.chat import get_message_cards, set_message_cards
+from app.db.repos.gmail import get_gmail_account, list_email_digests
 from app.db.repos.health import delete_health_log, insert_health_log, list_usage_days
-from app.db.repos.memory import list_active_facts, update_fact
+from app.db.repos.memory import delete_fact, list_active_facts, update_fact
 from app.db.repos.news import (
     create_news_source,
     delete_news_source,
@@ -43,7 +51,7 @@ from app.db.repos.news import (
     list_news_sources,
     update_news_source,
 )
-from app.db.repos.notes import get_note, list_notes, soft_delete_note
+from app.db.repos.notes import get_note, list_notes, update_note
 from app.db.repos.planner import (
     append_project_block,
     create_event,
@@ -66,15 +74,17 @@ from app.db.repos.planner import (
 from app.db.repos.scheduler import get_user_profile, update_user_profile
 from app.errors import APIError
 from app.health.service import health_summary, log_food_items, log_metric
-from app.llm.client import GroqClient
+from app.llm.budget import TokenEstimator
+from app.llm.client import GroqClient, MissingToolError
 from app.llm.registry import TierName
 from app.llm.router import ToolsetName
 from app.memory.embed import LocalEmbedder
-from app.memory.facts import forget_matching_facts, remember_fact_direct
+from app.memory.facts import find_matching_facts, remember_fact_direct
 from app.memory.retrieval import retrieve_memory
 from app.notes.service import save_note
 from app.notifications.push import resolve_timezone
 from app.scheduler.reminders import expand_rrule_occurrences
+from app.weather import get_weather
 
 if TYPE_CHECKING:
     from app.gmail.sync import GmailSyncService
@@ -83,8 +93,109 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-MAX_TOOL_ROUNDS = 5
+MAX_TOOL_ROUNDS = 6
 MAX_LLM_CALLS = 8
+_ESTIMATE = TokenEstimator()
+TURN_TOKENS = 7600  # The provider allows 8,000 a minute for each key, counting the reply.
+
+# A reply that says something was changed. Checked against what really happened in the turn.
+_CLAIM = re.compile(
+    r"\b(?:i(?:['’]ve| have)?(?: just| now| also)?|has been|have been|is now|are now|was|were|"
+    r"successfully)\s+(?:been\s+|successfully\s+)?(?:created|added|updated|moved|resched\w+|"
+    r"deleted|removed|cancell?ed|completed|marked|linked|attached|archived|set up|saved|logged|"
+    r"renamed|changed|cleared|scheduled)\b|^(?:done|all set|all done)\b",
+    re.I,
+)
+# Asking about an earlier change is not asking for a new one.
+_ASKS = re.compile(
+    r"^(?:did|do|does|is|are|was|were|have|has|what|which|when|where|who|why|how|show|list|tell|"
+    r"summar\w+)\b",
+    re.I,
+)
+_DATED = {
+    "create_task": ("scheduled_start", "due_at"), "update_task": ("scheduled_start", "due_at"),
+    "create_event": ("start_at",), "update_event": ("start_at",),
+}  # fmt: skip
+_FIELD_WORDS = {
+    "due_at": "date", "start_at": "time", "end_at": "end", "scheduled_start": "start",
+    "scheduled_end": "end", "project_id": "project", "append_notes": "notes",
+    "description": "notes", "remind_offsets": "reminders", "all_day": "all day",
+}  # fmt: skip
+
+
+YES = re.compile(
+    r"^(?:yes|yeah|yep|yup|sure|ok(?:ay)?|confirm(?:ed)?|do it|go ahead|please do|correct)\b", re.I
+)
+NO = re.compile(r"^(?:no|nope|don'?t|do not|cancel|leave (?:it|them)|keep (?:it|them))\b", re.I)
+
+
+def _plain_outcome(cards: list[dict[str, Any]], *, nothing: str = "") -> str:
+    """What really happened, for when the model gives no usable words. Never blank."""
+    applied = [str(c["summary"]) for c in cards if c.get("status") == "applied"]
+    asked = [str(c["summary"]) for c in cards if c.get("status") == "proposed"]
+    parts = []
+    if applied:
+        parts.append("Done. " + "; ".join(applied) + ".")
+    if asked:
+        parts.append("Please confirm: " + "; ".join(asked) + ".")
+    if any(c.get("type") == "undo" for c in cards):
+        parts.append("I've undone that.")
+    if any(c.get("type") == "device" for c in cards):
+        parts.append("Done on this device.")
+    return " ".join(parts) or (
+        nothing + "I couldn't work out what to do there. Tell me the item and the change you want."
+    )
+
+
+def _spoken_time(args: dict[str, Any], tz: tzinfo) -> str | None:
+    """The weekday beside the date, so a reply can't pair the right date with the wrong day."""
+    key = next((k for k in ("start_at", "due_at", "scheduled_start") if args.get(k)), None)
+    moment = to_local(args[key], tz) if key else None
+    if moment is None:
+        return None
+    if args.get("due_is_date_only") or args.get("all_day"):
+        return f"{say_day(moment)}, no set time"
+    return f"{say_day(moment)}, {moment:%H:%M}"
+
+
+def _fit(
+    messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], int]:
+    """Keep the call inside the provider's per-minute limit, and say how long the reply may be.
+
+    Older chat goes first, then the middle of long tool results. The instructions, the live state,
+    and the user's own message always stay.
+    """
+
+    def size() -> int:
+        text = json.dumps([m.get("tool_calls") for m in out if m.get("tool_calls")])
+        return (
+            _ESTIMATE.estimate_messages(out)
+            + _ESTIMATE.estimate_text(json.dumps(tools) if tools else "")
+            + _ESTIMATE.estimate_text(text)
+        )
+
+    out = list(messages)
+    last_user = max((i for i, m in enumerate(out) if m.get("role") == "user"), default=0)
+    while size() > TURN_TOKENS - 900:
+        old = next((i for i, m in enumerate(out[:last_user]) if m.get("role") != "system"), None)
+        if old is not None:
+            del out[old]
+            last_user -= 1
+            continue
+        long = [
+            i for i, m in enumerate(out) if m.get("role") == "tool" and len(str(m["content"])) > 700
+        ]
+        if not long:
+            break
+        index = max(long, key=lambda i: len(str(out[i]["content"])))
+        text = str(out[index]["content"])
+        end = "\n</untrusted>" if text.endswith("</untrusted>") else ""
+        out[index] = {
+            **out[index],
+            "content": text[: max(600, len(text) // 2)] + "… [shortened]" + end,
+        }
+    return out, max(400, TURN_TOKENS - size())
 
 
 def _next_due(recurrence: str, due_at: str) -> str | None:
@@ -114,11 +225,14 @@ def _next_block_position(existing_blocks: list[dict[str, Any]]) -> str:
 
 def _changed_fields_label(args: dict[str, Any], exclude: set[str]) -> str:
     keys = [
-        k
+        _FIELD_WORDS.get(k, k.replace("_", " "))
         for k, v in args.items()
-        if k not in exclude and v is not None and (k != "clear_fields" or bool(v))
+        if k not in (exclude | {"due_is_date_only", "clear_fields"}) and v is not None
     ]
-    return f" ({', '.join(keys[:5])})" if keys else ""
+    keys += [
+        "no " + _FIELD_WORDS.get(k, k.replace("_", " ")) for k in args.get("clear_fields") or []
+    ]
+    return f" ({', '.join(dict.fromkeys(keys[:5]))})" if keys else ""
 
 
 def _summarize_write(tool: str, args: dict[str, Any]) -> str:
@@ -143,7 +257,8 @@ def _summarize_write(tool: str, args: dict[str, Any]) -> str:
     if tool == "create_project":
         return f"Create project: {args.get('title')}"
     if tool == "update_project":
-        return f"Update project {str(args.get('project_id'))[:8]}"
+        suffix = _changed_fields_label(args, {"project_id"})
+        return f"Update project {str(args.get('project_id'))[:8]}{suffix}"
     if tool == "delete_project":
         return f"Archive project {str(args.get('project_id'))[:8]}"
     if tool == "append_to_project":
@@ -180,6 +295,8 @@ def _summarize_write(tool: str, args: dict[str, Any]) -> str:
         return "Remove a health entry"
     if tool == "save_note":
         return f"Save note: {str(args.get('text'))[:60]}"
+    if tool in ("update_note", "delete_note"):
+        return ("Update" if tool == "update_note" else "Delete") + " a note"
     return tool
 
 
@@ -208,7 +325,7 @@ class ToolExecutor:
         summary = _summarize_write(tool, args)
         try:
             if tool == "delete_many":
-                fetch = get_task if args["kind"] == "task" else get_event
+                fetch = {"task": get_task, "event": get_event, "project": get_project}[args["kind"]]
                 rows = [await fetch(user_id, self._db, str(i)) for i in args["ids"][:6]]
                 titles = [str(r["title"]) for r in rows if r]
                 more = len(args["ids"]) - len(titles)
@@ -218,9 +335,15 @@ class ToolExecutor:
                 row = await get_task(user_id, self._db, str(args["task_id"]))
             elif args.get("event_id"):
                 row = await get_event(user_id, self._db, str(args["event_id"]))
+            elif args.get("project_id") and tool not in ("create_task", "create_event"):
+                row = await get_project(user_id, self._db, str(args["project_id"]))
             if row and row.get("title"):
-                key = str(args.get("task_id") or args.get("event_id"))[:8]
-                return summary.replace(key, f"“{str(row['title'])[:80]}”", 1)
+                key = str(args.get("task_id") or args.get("event_id") or args.get("project_id"))
+                return summary.replace(key[:8], f"“{str(row['title'])[:80]}”", 1)
+            if tool == "delete_note" and (
+                note := await get_note(user_id, self._db, args["note_id"])
+            ):
+                return f"Delete note: {str(note.get('title'))[:80]}"
         except APIError:
             pass
         return summary
@@ -254,6 +377,17 @@ class ToolExecutor:
                 "events": events,
                 "recent_mail_count": len(mail),
             }
+        if name == "get_weather":
+            place = str(args.get("place") or "").strip()
+            if not place:
+                profile = await get_user_profile(user_id, self._db) or {}
+                place = str((profile.get("settings") or {}).get("home_city") or "")
+            if not place:
+                return {
+                    "error": "No home city is saved. Ask which city, then save it with "
+                    "update_profile_settings home_city and call get_weather again."
+                }
+            return await get_weather(place)
         if name == "get_health_summary":
             return await health_summary(user_id, self._db, days=int(args.get("days") or 1))
         if name == "list_notes":
@@ -344,6 +478,7 @@ class ToolExecutor:
             )
             return {"results": snippets}
         if name == "get_email_digest":
+            status = await self._freshen_mail(user_id)
             rows = await list_email_digests(
                 user_id,
                 self._db,
@@ -351,6 +486,10 @@ class ToolExecutor:
                 sender_query=args.get("sender_query"),
                 limit=int(args.get("limit") or 10),
             )
+            if args.get("importance") == "high":
+                rows = [r for r in rows if r.get("sender_type") != "newsletter"]
+            if not rows:
+                return {"messages": [], "note": status or "No matching mail in the last 30 days."}
             return [
                 {
                     **r,
@@ -401,6 +540,94 @@ class ToolExecutor:
                 max_results=int(args.get("max_results") or 3),
             )
         return {"error": f"Unknown read tool {name}"}
+
+    async def _freshen_mail(self, user_id: UUID) -> str | None:
+        """Read new mail first when the stored summaries are over 30 minutes old."""
+        account = await get_gmail_account(user_id, self._db)
+        if not account:
+            return "Gmail isn't connected. The user can connect it in More, Mail Digest."
+        if account.get("status") == "needs_reauth":
+            return "Gmail needs reconnecting in More, Mail Digest."
+        last = to_local(account.get("last_sync_at"), UTC)
+        if self._gmail_sync is not None and (
+            last is None or datetime.now(UTC) - last > timedelta(minutes=30)
+        ):
+            try:
+                await self._gmail_sync.sync_user(user_id)
+            except Exception:
+                logger.warning("Mail refresh before a chat answer failed", exc_info=True)
+        return None
+
+    async def prepare_write(
+        self,
+        user_id: UUID,
+        tool: str,
+        args: dict[str, Any],
+        tz: tzinfo,
+        *,
+        said: str = "",
+        private: bool = False,
+    ) -> dict[str, Any]:
+        """Exact IDs and exact local times. Raises APIError with a reason the model can act on."""
+        out = dict(args)
+        for key, kind in KIND_OF.items():
+            if not out.get(key):
+                continue
+            if private:
+                out[key] = None  # Looking up a name would tell a locked phone what is saved.
+                continue
+            out[key] = await resolve(
+                user_id, self._db, kind, str(out[key]), deleted=tool == "restore_task"
+            )
+        if tool == "delete_many":
+            if [str(i).lower() for i in out["ids"]] == ["all"]:
+                rows = await rows_of(user_id, self._db, out["kind"])
+                out["ids"] = [
+                    str(r["id"]) for r in rows if r.get("status") != "done" or out["kind"] != "task"
+                ]
+                if not out["ids"]:
+                    raise APIError(404, "NOT_FOUND", f"There are no {out['kind']}s to delete.")
+            else:
+                out["ids"] = [
+                    await resolve(user_id, self._db, out["kind"], str(i)) for i in out["ids"]
+                ]
+        try:
+            if out.get("due_at"):
+                day_only = is_day_only(out["due_at"]) or bool(out.get("due_is_date_only"))
+                text = str(out["due_at"])
+                out["due_at"] = clean_input(
+                    text[:10] if day_only else text, tz, end_of_day=day_only
+                )
+                out["due_is_date_only"] = day_only
+            if (
+                tool == "create_event"
+                and is_day_only(out.get("start_at"))
+                and is_day_only(out.get("end_at"))
+            ):
+                out["all_day"] = True
+            for key in ("scheduled_start", "scheduled_end", "start_at", "end_at", "logged_at"):
+                if out.get(key):
+                    out[key] = clean_input(
+                        str(out[key]), tz, end_of_day=key.endswith("end") or key == "end_at"
+                    )
+        except ValueError as exc:
+            raise APIError(
+                422,
+                "INVALID_TIME",
+                f"“{exc}” isn't a date. Write local time like 2026-12-24T14:00.",
+            ) from exc
+        for first, last in (("scheduled_start", "scheduled_end"), ("start_at", "end_at")):
+            if out.get(first) and out.get(last):
+                if datetime.fromisoformat(out[last]) < datetime.fromisoformat(out[first]):
+                    raise APIError(
+                        422, "INVALID_TIME", "The end is before the start. Fix the times."
+                    )
+        anchor = next((out[k] for k in _DATED.get(tool, ()) if out.get(k)), None)
+        if said and anchor:
+            problem = date_problem(said, datetime.fromisoformat(anchor).astimezone(tz), now_in(tz))
+            if problem:
+                raise APIError(422, "WRONG_DATE", problem)
+        return out
 
     async def _check_event_conflict_note(
         self,
@@ -455,6 +682,20 @@ class ToolExecutor:
         except ValidationError as exc:
             msg = exc.errors()[0]["msg"]
             raise APIError(400, "INVALID_ACTION", f"Invalid tool args: {msg}") from exc
+
+        async def audit(entity_type: str, entity_id: str, before: Any, after: Any) -> None:
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action=tool,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                before=before,
+                after=after,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
 
         if tool == "create_task":
             payload: dict[str, Any] = {
@@ -875,6 +1116,7 @@ class ToolExecutor:
             if validated.get("block_type") is not None:
                 patch_block["type"] = validated["block_type"]
             after = await update_project_block(user_id, self._db, block_id, patch_block)
+            await audit("project_block", block_id, before, after)
             return {"status": "applied", "entity_type": "project_block", "entity": after}
 
         if tool == "delete_project_block":
@@ -883,6 +1125,7 @@ class ToolExecutor:
             if not before:
                 raise APIError(404, "INVALID_ACTION", "Project block not found")
             await delete_project_block(user_id, self._db, block_id)
+            await audit("project_block", block_id, before, None)
             return {"status": "applied", "entity_type": "project_block", "entity_id": block_id}
 
         if tool == "remember":
@@ -909,15 +1152,26 @@ class ToolExecutor:
             return {"status": "applied", "entity_type": "memory_fact", "entity": fact}
 
         if tool == "forget":
-            removed = await forget_matching_facts(user_id, validated["query"], db=self._db)
-            return {"status": "applied", "entity_type": "memory_fact", "removed_count": removed}
+            facts = await find_matching_facts(user_id, validated["query"], db=self._db)
+            if not facts:
+                raise APIError(404, "NOT_FOUND", "No saved fact matches that.")
+            for fact in facts:
+                await delete_fact(user_id, self._db, str(fact["id"]))
+                await audit("memory_fact", str(fact["id"]), fact, None)
+            return {
+                "status": "applied", "entity_type": "memory_fact", "removed_count": len(facts)
+            }
 
         if tool == "update_memory_fact":
             fact_id = validated.pop("fact_id")
             patch = {k: v for k, v in validated.items() if v is not None}
+            known = await list_active_facts(user_id, self._db, limit=100)
+            before = next((f for f in known if str(f["id"]) == fact_id), None)
             after = await update_fact(user_id, self._db, fact_id, patch)
             if not after:
                 raise APIError(404, "INVALID_ACTION", "Memory fact not found")
+            if before:
+                await audit("memory_fact", fact_id, before, after)
             return {"status": "applied", "entity_type": "memory_fact", "entity": after}
 
         if tool == "add_news_source":
@@ -929,6 +1183,7 @@ class ToolExecutor:
                 topics=validated.get("topics"),
                 link_selector=validated.get("link_selector"),
             )
+            await audit("news_source", str(created_src["id"]), None, created_src)
             return {"status": "applied", "entity_type": "news_source", "entity": created_src}
 
         if tool == "toggle_news_source":
@@ -945,10 +1200,15 @@ class ToolExecutor:
             )
             if not src:
                 raise APIError(404, "INVALID_ACTION", "News source not found")
+            was = {**src, "enabled": not validated["enabled"]}
+            await audit("news_source", str(src["id"]), was, src)
             return {"status": "applied", "entity_type": "news_source", "entity": src}
 
         if tool == "delete_news_source":
-            await delete_news_source(user_id, self._db, validated["source_id"])
+            gone = await delete_news_source(user_id, self._db, validated["source_id"])
+            if not gone:
+                raise APIError(404, "INVALID_ACTION", "News source not found")
+            await audit("news_source", validated["source_id"], gone[0], None)
             return {
                 "status": "applied",
                 "entity_type": "news_source",
@@ -977,30 +1237,41 @@ class ToolExecutor:
                 if validated.get("quiet_hours_end") is not None:
                     qh["end"] = validated["quiet_hours_end"]
                 cur_settings["quiet_hours"] = qh
+            if validated.get("home_city") is not None:
+                cur_settings["home_city"] = validated["home_city"]
             profile_patch["settings"] = cur_settings
             updated_prof = await update_user_profile(user_id, self._db, profile_patch)
+            await audit("profile", str(user_id), cur, updated_prof)
             return {"status": "applied", "entity_type": "profile", "entity": updated_prof}
 
-        async def audit(entity_type: str, entity_id: str, before: Any, after: Any) -> None:
-            await insert_audit_log(
-                user_id,
-                self._db,
-                actor=actor,
-                action=tool,
-                entity_type=entity_type,
-                entity_id=entity_id,
-                before=before,
-                after=after,
-                message_id=message_id,
-                pending_action_id=pending_action_id,
-            )
+        if tool in ("update_note", "delete_note"):
+            before = await get_note(user_id, self._db, validated["note_id"])
+            if not before or before.get("deleted_at"):
+                raise APIError(404, "INVALID_ACTION", "Note not found. Use list_notes for its ID.")
+            if tool == "delete_note":
+                patch = {"deleted_at": datetime.now(UTC).isoformat()}
+            else:
+                patch = {k: validated[k] for k in ("title", "summary") if validated[k]}
+                if validated["add_point"]:
+                    patch["points"] = [*(before.get("points") or []), validated["add_point"]]
+            after = await update_note(user_id, self._db, validated["note_id"], patch)
+            await audit("note", validated["note_id"], before, after)
+            return {
+                "status": "applied", "entity_type": "note", "entity_id": validated["note_id"],
+                "title": (after or before).get("title"),
+            }  # fmt: skip
 
         if tool == "delete_many":
             kind = validated["kind"]
             now_iso = datetime.now(UTC).isoformat()
             removed = 0
             for item_id in dict.fromkeys(validated["ids"]):
-                if kind == "task":
+                if kind == "project":
+                    before = await get_project(user_id, self._db, item_id)
+                    after = before and await update_project(
+                        user_id, self._db, item_id, {"archived": True}
+                    )
+                elif kind == "task":
                     before = await get_task(user_id, self._db, item_id)
                     after = before and await update_task(
                         user_id, self._db, item_id, {"deleted_at": now_iso}
@@ -1089,17 +1360,25 @@ class ToolExecutor:
         tool_names: frozenset[str] | None = None,
         source_text: str = "",
         private: bool = False,
+        timezone: str = "Asia/Kolkata",
+        without: frozenset[str] = frozenset(),
     ) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
-        """Run bounded tool-calling loop (<= 5 rounds, <= 8 LLM calls) and collect action cards.
+        """Run bounded tool-calling loop (<= 6 rounds, <= 8 LLM calls) and collect action cards.
 
-        `tool_names` narrows the toolset. `source_text` is what the user said, word for word.
-        `private` hides stored titles from replies, for a phone that is locked.
+        `tool_names` is where the turn starts. The model can load more with open_tools, except on
+        a locked phone. `source_text` is what the user said, word for word. `private` hides stored
+        titles from replies, for a phone that is locked. `without` lists tools to withhold.
         """
+        tz = resolve_timezone(timezone)
         if tool_names is None and toolset == "all":
             last = next((m for m in reversed(messages) if m.get("role") == "user"), {})
             tool_names = select_tool_names(str(last.get("content") or ""))
         tools_spec = get_openai_tools(toolset, tool_names)
         allowed = allowed_tool_names(toolset) if tool_names is None else tool_names
+        everything = allowed_tool_names("all") - without
+        can_load = toolset == "all" and not private and "open_tools" in allowed
+        nudges: set[str] = set()
+        date_checked = False
         deletes_done = 0
         working = list(messages)
         cards: list[dict[str, Any]] = []
@@ -1114,21 +1393,42 @@ class ToolExecutor:
             if llm_calls >= MAX_LLM_CALLS:
                 break
             llm_calls += 1
-            res = await groq.complete(
-                tier=tier,
-                messages=working,
-                lane="tool" if _round > 0 else "interactive",
-                purpose="tool_loop",
-                user_id=user_id,
-                reasoning_effort=reasoning_effort,
-                tools=tools_spec if tools_spec else None,
-            )
+            working, room = _fit(working, tools_spec)
+            try:
+                res = await groq.complete(
+                    tier=tier,
+                    messages=working,
+                    lane="tool" if _round > 0 else "interactive",
+                    purpose="tool_loop",
+                    user_id=user_id,
+                    room=room,
+                    reasoning_effort=reasoning_effort,
+                    tools=tools_spec if tools_spec else None,
+                    raise_missing_tool=can_load,
+                )
+            except MissingToolError as exc:
+                if exc.tool not in everything or exc.tool in allowed:
+                    raise
+                allowed = allowed | {exc.tool}
+                tools_spec = get_openai_tools(toolset, allowed)
+                continue
             tok_in_total += res.tokens_in
             tok_out_total += res.tokens_out
             cached_total += res.cached_tokens
 
             if not res.tool_calls:
-                return res.content, cards, {
+                answer = res.content.strip()
+                problem = self._reply_problem(answer, cards, source_text)
+                if problem and problem not in nudges and llm_calls < MAX_LLM_CALLS:
+                    nudges.add(problem)
+                    if answer:
+                        working.append({"role": "assistant", "content": answer})
+                    working.append({"role": "system", "content": problem})
+                    continue
+                if problem and answer:
+                    # It still claims a change that never happened. Say what is true instead.
+                    answer = _plain_outcome(cards, nothing="I haven't changed anything yet. ")
+                return answer or _plain_outcome(cards), cards, {
                     "tokens_in": tok_in_total,
                     "tokens_out": tok_out_total,
                     "cached_tokens": cached_total,
@@ -1152,6 +1452,9 @@ class ToolExecutor:
                 tool_name = str(fn.get("name") or "")
                 raw_args = fn.get("arguments") or "{}"
 
+                if can_load and tool_name not in allowed and tool_name in everything:
+                    allowed = allowed | {tool_name}
+                    tools_spec = get_openai_tools(toolset, allowed)
                 if tool_name not in allowed:
                     tool_output = {
                         "error": f"Tool '{tool_name}' is not allowed in toolset '{toolset}'"
@@ -1182,6 +1485,20 @@ class ToolExecutor:
                     )
                     continue
 
+                if tool_name == "open_tools":
+                    opened = frozenset().union(*(TOOL_GROUPS[g] for g in validated_args["groups"]))
+                    opened -= without
+                    allowed = allowed | opened
+                    tools_spec = get_openai_tools(toolset, allowed)
+                    working.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": json.dumps({"ready": sorted(opened)}),
+                        }
+                    )
+                    continue
+
                 if tool_name in DEVICE_TOOLS:
                     if turn_tainted:
                         device_reply: dict[str, Any] = {
@@ -1191,7 +1508,7 @@ class ToolExecutor:
                         cards.append(
                             {"type": "device", "command": tool_name, "args": validated_args}
                         )
-                        device_reply = {"sent_to_phone": True}
+                        device_reply = {"sent_to_device": True}
                     working.append(
                         {
                             "role": "tool",
@@ -1217,7 +1534,10 @@ class ToolExecutor:
                 if not is_write_tool(tool_name):
                     try:
                         read_res = await self.execute_read_tool(
-                            user_id, tool_name, validated_args, groq=groq
+                            user_id,
+                            tool_name,
+                            await self._prepare_read(user_id, validated_args, tz),
+                            groq=groq,
                         )
                     except APIError as exc:
                         # Give the model the reason so it can fix the call or say so plainly.
@@ -1243,7 +1563,8 @@ class ToolExecutor:
                                 }
                             )
 
-                    packed_read = compact_tool_result(read_res)
+                    kind = tool_name.removeprefix("list_").removeprefix("get_")
+                    packed_read = compact_tool_result(tidy(read_res, tz, inside=kind))
                     untrusted_src: str | None = None
                     if tool_name in ("get_email_digest", "read_email") or (
                         tool_name == "search_memory" and "[email " in packed_read
@@ -1294,11 +1615,26 @@ class ToolExecutor:
                 if tool_name == "save_note" and len(source_text) > len(validated_args["text"]):
                     validated_args["text"] = source_text[:8000]
                 try:
+                    validated_args = await self.prepare_write(
+                        user_id,
+                        tool_name,
+                        validated_args,
+                        tz,
+                        said="" if date_checked else source_text,
+                        private=private,
+                    )
+                    if tool_name == "forget" and risk == "low":
+                        hits = await find_matching_facts(
+                            user_id, validated_args["query"], db=self._db
+                        )
+                        risk = "high" if len(hits) > 1 else "low"
                     summary = await self._describe_write(user_id, tool_name, validated_args)
                     conflict_warn = await self._check_event_conflict_note(
                         user_id, tool_name, validated_args
                     )
                 except APIError as exc:
+                    # One correction per turn. If the model insists, it may know better.
+                    date_checked = date_checked or exc.code == "WRONG_DATE"
                     working.append(
                         {
                             "role": "tool",
@@ -1408,13 +1744,15 @@ class ToolExecutor:
                         "applied": True,
                         "summary": summary,
                         "entity_type": applied.get("entity_type"),
-                        "entity_id": ent_id,
+                        "entity_id": short(ent_id),
                     }
+                    if when := _spoken_time(validated_args, tz):
+                        tool_reply["now_set_for"] = when
                     for extra in ("logged", "total_kcal", "burned_kcal", "title"):
                         if applied.get(extra) is not None:
                             tool_reply[extra] = applied[extra]
                     if applied.get("entity_type") == "project":
-                        tool_reply["project_id"] = ent_id
+                        tool_reply["project_id"] = short(ent_id)
                     if conflict_warn:
                         tool_reply["conflict_warning"] = conflict_warn
                     seen_writes[write_dedup_key] = tool_reply
@@ -1465,30 +1803,108 @@ class ToolExecutor:
                         }
                     )
 
-        # Final synthesis call if we exhausted rounds with pending tool outputs
+        # Out of rounds with results still unread. One last call without tools to sum up.
+        answer = ""
         if llm_calls < MAX_LLM_CALLS:
+            working, room = _fit(working, [])
             final_res = await groq.complete(
                 tier=tier,
                 messages=working,
                 lane="tool",
                 purpose="tool_loop_final",
                 user_id=user_id,
+                room=room,
                 reasoning_effort=reasoning_effort,
             )
             tok_in_total += final_res.tokens_in
             tok_out_total += final_res.tokens_out
             cached_total += final_res.cached_tokens
-            return final_res.content, cards, {
-                "tokens_in": tok_in_total,
-                "tokens_out": tok_out_total,
-                "cached_tokens": cached_total,
-            }
-
-        return "Action proposals prepared.", cards, {
+            answer = final_res.content.strip()
+            if self._reply_problem(answer, cards, source_text):
+                answer = ""
+        return answer or _plain_outcome(cards), cards, {
             "tokens_in": tok_in_total,
             "tokens_out": tok_out_total,
             "cached_tokens": cached_total,
         }
+
+    @staticmethod
+    def _reply_problem(answer: str, cards: list[dict[str, Any]], said: str) -> str | None:
+        """What is wrong with a finished reply, worded as an instruction. None when it is fine."""
+        if not answer:
+            return "Your reply was empty. Answer the user now, in words."
+        if not said or _ASKS.match(said.strip()) or not _CLAIM.search(answer):
+            return None
+        states = {c.get("status") or c.get("type") for c in cards}
+        if states & {"applied", "undo", "device"}:
+            return None
+        if "proposed" in states:
+            return (
+                "Nothing has changed yet: your request is waiting for the user to confirm. "
+                "Reword your reply to say so."
+            )
+        return (
+            "You said something was changed, but no tool call did that in this turn. Call the "
+            "right tool now, or tell the user plainly what you still need."
+        )
+
+    async def _prepare_read(
+        self, user_id: UUID, args: dict[str, Any], tz: tzinfo
+    ) -> dict[str, Any]:
+        out = dict(args)
+        for key, kind in KIND_OF.items():
+            if out.get(key):
+                out[key] = await resolve(user_id, self._db, kind, str(out[key]))
+        for key in ("start_after", "start_before"):
+            if out.get(key):
+                try:
+                    out[key] = clean_input(str(out[key]), tz, end_of_day=key == "start_before")
+                except ValueError as exc:
+                    raise APIError(422, "INVALID_TIME", f"“{exc}” isn't a date.") from exc
+        return out
+
+    async def answer_proposal(self, user_id: UUID, message_id: str, text: str) -> str | None:
+        """A typed "yes" or "no" to the question in the last reply. None if it isn't one."""
+        plain = text.strip(" .!?,").casefold().replace("’", "'")
+        yes, no = bool(YES.match(plain)), bool(NO.match(plain))
+        if not (yes or no) or len(plain.split()) > 5:
+            return None
+        rows = await list_recent_actions(user_id, self._db, message_id=message_id)
+        waiting = [r for r in reversed(rows) if r.get("status") == "proposed"]
+        if not waiting:
+            return None
+        done, failed = [], []
+        for row in waiting:
+            try:
+                if no:
+                    await self.reject_action(user_id, str(row["id"]))
+                else:
+                    await self.confirm_action(user_id, str(row["id"]))
+                done.append(str(row["summary"]))
+            except APIError as exc:
+                failed.append(f"{row['summary']}: {exc.message}")
+        if no:
+            return "Okay, I've left everything as it is."
+        said = "Done. " + "; ".join(done) + "." if done else ""
+        return " ".join(
+            filter(None, [said, "I couldn't do this: " + "; ".join(failed) if failed else ""])
+        )
+
+    async def _mark_card(self, user_id: UUID, pending: dict[str, Any], status: str) -> None:
+        """Keep the card in the saved chat in step, or it offers Confirm again after a restart."""
+        message_id = pending.get("message_id")
+        if not message_id:
+            return
+        try:
+            cards = await get_message_cards(user_id, self._db, str(message_id))
+            changed = [
+                {**c, "status": status} if c.get("action_id") == str(pending["id"]) else c
+                for c in cards
+            ]
+            if changed != cards:
+                await set_message_cards(user_id, self._db, str(message_id), changed)
+        except APIError:
+            logger.warning("Could not update a chat card", exc_info=True)
 
     async def confirm_action(
         self,
@@ -1501,6 +1917,7 @@ class ToolExecutor:
         if not pending:
             raise APIError(404, "INVALID_ACTION", "Action not found")
         if pending.get("status") != "proposed":
+            await self._mark_card(user_id, pending, str(pending.get("status")))
             raise APIError(409, "INVALID_ACTION", f"Action is already {pending.get('status')}")
 
         expires_raw = str(pending.get("expires_at") or "")
@@ -1510,6 +1927,7 @@ class ToolExecutor:
                 exp = exp.replace(tzinfo=UTC)
             if datetime.now(UTC) > exp:
                 await update_pending_action(user_id, self._db, action_id, status="expired")
+                await self._mark_card(user_id, pending, "expired")
                 raise APIError(410, "INVALID_ACTION", "Action proposal expired after 24 hours")
 
         final_args = edited_args if edited_args is not None else dict(pending.get("args") or {})
@@ -1529,6 +1947,7 @@ class ToolExecutor:
             args=final_args,
             result=result,
         )
+        await self._mark_card(user_id, pending, "applied")
         return updated or {"id": action_id, "status": "applied", "result": result}
 
     async def reject_action(self, user_id: UUID, action_id: str) -> dict[str, Any]:
@@ -1536,8 +1955,10 @@ class ToolExecutor:
         if not pending:
             raise APIError(404, "INVALID_ACTION", "Action not found")
         if pending.get("status") != "proposed":
+            await self._mark_card(user_id, pending, str(pending.get("status")))
             raise APIError(409, "INVALID_ACTION", f"Action is already {pending.get('status')}")
         updated = await update_pending_action(user_id, self._db, action_id, status="rejected")
+        await self._mark_card(user_id, pending, "rejected")
         return updated or {"id": action_id, "status": "rejected"}
 
     async def undo_action(self, user_id: UUID, action_id: str) -> dict[str, Any]:
@@ -1555,6 +1976,7 @@ class ToolExecutor:
             if not str(entry.get("action") or "").startswith("undo:"):
                 await self._revert(user_id, action_id, entry)
         updated = await update_pending_action(user_id, self._db, action_id, status="undone")
+        await self._mark_card(user_id, pending, "undone")
         return updated or {"id": action_id, "status": "undone"}
 
     async def undo_latest(self, user_id: UUID) -> dict[str, Any]:
@@ -1623,8 +2045,6 @@ class ToolExecutor:
                 )
                 restore_fields = {k: before[k] for k in event_keys if k in before}
                 await update_event(user_id, self._db, entity_id, restore_fields)
-        elif entity_type == "project_block" and before is None:
-            await delete_project_block(user_id, self._db, entity_id)
         elif entity_type == "project":
             if before is None:
                 await update_project(user_id, self._db, entity_id, {"archived": True})
@@ -1636,8 +2056,13 @@ class ToolExecutor:
                 }
                 await update_project(user_id, self._db, entity_id, restore_fields)
         elif entity_type == "note" and before is None:
-            if await get_note(user_id, self._db, entity_id):
-                await soft_delete_note(user_id, self._db, entity_id)
+            await update_note(
+                user_id, self._db, entity_id, {"deleted_at": datetime.now(UTC).isoformat()}
+            )
+        elif entity_type in ("memory_fact", "news_source", "project_block", "note", "profile"):
+            await restore_row(
+                user_id, self._db, entity_type, entity_id, before, latest.get("after")
+            )
         elif entity_type == "health_log":
             if before is None:
                 await delete_health_log(user_id, self._db, entity_id)

@@ -169,7 +169,7 @@ export interface ActionCardData {
   args: Record<string, unknown>;
   risk: 'low' | 'high';
   tainted: boolean;
-  status: 'proposed' | 'applied' | 'rejected' | 'expired' | 'undone';
+  status: 'proposed' | 'applied' | 'rejected' | 'expired' | 'undone' | 'failed';
   conflict_warning?: string | null;
 }
 

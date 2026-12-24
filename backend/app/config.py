@@ -43,7 +43,9 @@ class Settings(BaseSettings):
     models_config: str = "app/llm/models.yaml"
 
     max_request_bytes: int = 16 * 1024  # 16 KB (Arch §9, HARD-08)
-    daily_user_token_quota: int = 80_000  # Soft daily user token cap (LLM-09)
+    # LLM-09. The provider's own free limit is 200,000 a day for each of three models. The old cap
+    # of 80,000 (DAILY_USER_TOKEN_QUOTA) dropped to the weakest model after a few dozen messages.
+    daily_token_limit: int = 400_000
     cors_origins: str = ""  # Optional comma-separated extra CORS origins
 
     @property

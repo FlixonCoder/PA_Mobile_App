@@ -1,6 +1,7 @@
 import { fetch as streamFetch } from 'expo/fetch';
 
 import { apiBaseUrl, isBackendConfigured } from '@/api/backend';
+import type { AppInfo } from '@/lib/appState';
 import type {
   ActionCardData, DeviceCardData, NewsCardData, PersonaName, SourcesCardData, UndoCardData,
 } from '@/types/db';
@@ -121,6 +122,7 @@ export async function streamChatMessage(
     content: string;
     persona?: PersonaName;
     pinned_project_id?: string | null;
+    app?: AppInfo;
   },
   handlers: StreamHandlers,
   signal?: AbortSignal,

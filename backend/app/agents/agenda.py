@@ -1,13 +1,13 @@
 """Live, read-only answers for common daily questions (CHAT-10, CAL-05/06)."""
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 from uuid import UUID
 
 from app.agents.calendar_math import find_free_slots
 from app.db.client import SupabaseRestClient
-from app.db.repos.planner import list_calendar_window, list_open_deadlines
+from app.db.repos.planner import list_calendar_window, list_open_deadlines, list_tasks
 from app.db.repos.scheduler import get_user_profile
 from app.errors import APIError
 from app.notifications.push import resolve_timezone
@@ -48,6 +48,19 @@ async def calendar_window(
     return sorted(events, key=lambda event: event["start_at"])
 
 
+def running_on(tasks: list[dict[str, Any]], day: date, tz: tzinfo) -> list[dict[str, Any]]:
+    """Tasks planned across this day, such as a three-day summit."""
+    out = []
+    for task in tasks:
+        if not task.get("scheduled_start") or task.get("status") in ("done", "dropped"):
+            continue
+        start = datetime.fromisoformat(task["scheduled_start"]).astimezone(tz).date()
+        end = task.get("scheduled_end") or task["scheduled_start"]
+        if start <= day <= datetime.fromisoformat(end).astimezone(tz).date():
+            out.append(task)
+    return out
+
+
 async def daily_answer(
     user_id: UUID, db: SupabaseRestClient, *, free: bool = False, now: datetime | None = None
 ) -> str:
@@ -74,10 +87,12 @@ async def daily_answer(
             lines.append(f"- {slot['start_local']} to {slot['end_local']}")
         return "\n".join(lines)
 
-    events, tasks = await asyncio.gather(
+    events, tasks, everything = await asyncio.gather(
         calendar_window(user_id, db, local, tomorrow),
         list_open_deadlines(user_id, db, tomorrow),
+        list_tasks(user_id, db, limit=50),
     )
+    planned = running_on(everything, local.date(), tz)
     lines = [f"**Today, {local:%A %d %b}**"]
     if events:
         lines.append("\n**On your calendar**")
@@ -91,7 +106,10 @@ async def daily_answer(
             lines.append(f"- {label} · {event['title']}")
         if len(events) > 5:
             lines.append(f"Plus {len(events) - 5} more in Calendar.")
-    else:
+    if planned:
+        lines.append("\n**Planned today**")
+        lines += [f"- {task['title']}" for task in planned[:5]]
+    if not events and not planned:
         lines.append("No more events today.")
     if tasks:
         lines.append("\n**Due or overdue**")

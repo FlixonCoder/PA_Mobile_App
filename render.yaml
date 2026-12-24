@@ -23,8 +23,8 @@ services:
         value: "1"
       - key: FASTEMBED_CACHE_PATH
         value: /tmp/fastembed_cache
-      - key: DAILY_USER_TOKEN_QUOTA
-        value: "80000"
+      - key: DAILY_TOKEN_LIMIT
+        value: "400000"
       - key: CORS_ORIGINS
         value: ""
       - key: SUPABASE_URL

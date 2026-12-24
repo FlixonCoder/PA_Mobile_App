@@ -109,6 +109,22 @@ mobile/
 - **Block editor (projects):** a FlashList of blocks, each block a `TextInput` with a type-specific wrapper. `/` at the start of an empty block opens the insert menu. Positions use fractional indexing (string keys) so reorder touches one row. Autosave is debounced at 1 s.
 - **Dates and recurrence:** `chrono-node` parses quick-add text on device (zero tokens); `rrule` expands recurring events for display.
 
+### 4.3 Windows app (`desktop/`)
+Electron, with four parts that share no memory:
+
+| Part | Does | Can reach |
+| --- | --- | --- |
+| Main process (`src/main`) | Tray, shortcut, reminders, mail checks, note storage, focus rules, voice requests | Backend, disk, Windows |
+| App window | The `mobile/` screens, built for web | Supabase, and the backend through `app://tabs/api` |
+| Voice window (`src/voice`) | Microphone, wake phrase, end of speech, spoken replies | Only the main process |
+| Pop-up (`src/overlay`) | Answers, reminders, alerts | Only the main process |
+
+- `app://tabs/api/*` is forwarded by the main process, so the backend still needs no CORS (HARD-17) and replies still stream.
+- `window.tabsDesktop` has the same functions as the Android voice module, so screens call `nativeVoice` on both. `mobile/src/lib/desktop.ts` holds the extras.
+- The wake phrase uses the same models and thresholds as the phone, on `onnxruntime-web`.
+- Requests carry `device: "computer"`. The backend drops a second copy of the same request heard within 8 seconds.
+- Computer usage is stored in `usage_days.desktop`, beside the phone's columns.
+
 ---
 
 ## 5. Backend architecture (FastAPI)

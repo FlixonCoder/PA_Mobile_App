@@ -1,9 +1,10 @@
 import { Ionicons } from '@expo/vector-icons';
 import { ComponentProps, ReactNode } from 'react';
 import {
-  KeyboardAvoidingView, Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions,
-  type StyleProp, type ViewStyle,
+  Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions,
+  type StyleProp, type SwitchProps, type ViewStyle,
 } from 'react-native';
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 
 import { colors, radius } from '@/theme/tokens';
 
@@ -60,15 +61,22 @@ export function Bar({ value, target, color = colors.accent, cap, height = 8 }: {
   );
 }
 
+/** A switch in the app's colours. The web default is teal, so the Windows app sets its own. */
+export function Toggle(props: SwitchProps) {
+  const web = Platform.OS === 'web' ? { activeThumbColor: colors.text, trackColor: { true: colors.accent, false: colors.surfacePressed } } : null;
+  return <Switch {...props} {...web} />;
+}
+
 export function Sheet({ title, visible, close, children }: {
   title: string; visible: boolean; close: () => void; children: ReactNode;
 }) {
-  const { height } = useWindowDimensions();
+  const { height, width } = useWindowDimensions();
+  const wide = width >= 800; // A centred dialog on computers, a bottom sheet on phones.
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={close}>
-      <KeyboardAvoidingView behavior="padding" style={{ flex: 1 }}>
-        <Pressable style={kit.backdrop} onPress={close} accessibilityLabel="Close" />
-        <View style={[kit.sheet, { maxHeight: height * 0.86 }]}>
+    <Modal visible={visible} transparent animationType={wide ? 'fade' : 'slide'} onRequestClose={close}>
+      <KeyboardAvoidingView behavior="padding" automaticOffset style={{ flex: 1 }}>
+        <Pressable style={[kit.backdrop, wide && StyleSheet.absoluteFill]} onPress={close} accessibilityLabel="Close" />
+        <View style={[kit.sheet, { maxHeight: height * 0.86 }, wide && kit.dialog]}>
           <View style={kit.between}>
             <Text style={kit.sheetTitle}>{title}</Text>
             <Pressable onPress={close} hitSlop={12} accessibilityRole="button" accessibilityLabel="Close">
@@ -123,6 +131,7 @@ export const kit = StyleSheet.create({
     borderWidth: 1, borderBottomWidth: 0, borderColor: colors.borderStrong,
     width: '100%', maxWidth: 640, alignSelf: 'center',
   },
+  dialog: { marginVertical: 'auto', maxWidth: 560, borderRadius: 24, borderWidth: 1 },
   sheetTitle: { color: colors.text, fontFamily: 'SpaceGrotesk', fontSize: 21, flex: 1 },
   line: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border },
 });

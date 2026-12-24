@@ -1,16 +1,16 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, AppState, Pressable, ScrollView, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, AppState, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { EmptyState } from '@/components/ui/EmptyState';
-import { Bar, Button, Card, Chip, Sheet, kit } from '@/components/ui/Kit';
+import { Bar, Button, Card, Chip, Sheet, kit, Toggle } from '@/components/ui/Kit';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
 import { ScreenShell } from '@/components/ui/ScreenShell';
 import { AccessRow, useAccess } from '@/features/voice/VoiceSettings';
 import { clock, limitStreak, readFocus, suggestApps, type FocusRules, type UsageDay } from '@/lib/focus';
 import { hours } from '@/lib/health';
-import { nativeVoice, plainError } from '@/lib/nativeVoice';
+import { desktop, device, nativeVoice, plainError } from '@/lib/nativeVoice';
 import { useUIStore } from '@/store/ui';
 import { colors } from '@/theme/tokens';
 
@@ -54,7 +54,7 @@ export default function FocusScreen() {
     return (
       <ScreenShell>
         <ScreenHeader title="Focus" showBack />
-        <EmptyState icon="phone-portrait-outline" title="Open this on your phone" description="App limits and blocking need the Android app." />
+        <EmptyState icon="phone-portrait-outline" title="Open this in the app" description="App limits and blocking need the Android or Windows app." />
       </ScreenShell>
     );
   }
@@ -103,7 +103,7 @@ export default function FocusScreen() {
                 <Text style={kit.body}>Strict</Text>
                 <Text style={kit.soft}>No extra minutes and no ending early</Text>
               </View>
-              <Switch value={strict} onValueChange={setStrict} accessibilityLabel="Strict session" trackColor={{ true: colors.accent, false: colors.surfacePressed }} />
+              <Toggle value={strict} onValueChange={setStrict} accessibilityLabel="Strict session" trackColor={{ true: colors.accent, false: colors.surfacePressed }} />
             </View>
             <Button kind="main" icon="flash" label={`Focus for ${minutes} minutes`} onPress={() => {
               if (!rules.distracting.length) { setPicker(true); showToast({ message: 'Pick what to block first.' }); return; }
@@ -112,19 +112,25 @@ export default function FocusScreen() {
           </Card>
         )}
 
-        <Card title="Apps that distract me" right={<Button small label="Choose" onPress={() => setPicker(true)} />}>
+        <Card title={desktop ? 'Apps and sites that distract me' : 'Apps that distract me'} right={<Button small label="Choose" onPress={() => setPicker(true)} />}>
           <Text style={kit.soft}>{rules.distracting.length
             ? rules.distracting.map(label).join(', ')
             : 'Blocked during focus sessions and quiet times. Nothing chosen yet.'}</Text>
+          {desktop ? (
+            <Text style={kit.faint}>A blocked site minimises your browser until you close that tab.</Text>
+          ) : (
+            <>
           <View style={kit.line} />
           <View style={kit.between}>
             <View style={{ flex: 1 }}>
               <Text style={kit.body}>Block Reels and Shorts</Text>
               <Text style={kit.soft}>Instagram, YouTube, Facebook, and Snapchat still open. Only the endless feed closes.</Text>
             </View>
-            <Switch value={rules.shorts} accessibilityLabel="Block Reels and Shorts" trackColor={{ true: colors.accent, false: colors.surfacePressed }}
+            <Toggle value={rules.shorts} accessibilityLabel="Block Reels and Shorts" trackColor={{ true: colors.accent, false: colors.surfacePressed }}
               onValueChange={shorts => void change({ shorts })} />
           </View>
+            </>
+          )}
           <View style={kit.line} />
           <Text style={kit.body}>Nudge me when I’ve scrolled for</Text>
           <View style={kit.wrap}>
@@ -133,9 +139,9 @@ export default function FocusScreen() {
         </Card>
 
         {isLoading ? <ActivityIndicator color={colors.accent} /> : today ? (
-          <Card title="Today" right={<Text style={kit.soft}>{today.pickups} pickups</Text>}>
+          <Card title="Today" right={desktop ? undefined : <Text style={kit.soft}>{today.pickups} pickups</Text>}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', gap: 8 }}>
-              <View><Text style={[kit.big, { fontSize: 27 }]}>{hours(today.screen_min)}</Text><Text style={kit.soft}>on your phone</Text></View>
+              <View><Text style={[kit.big, { fontSize: 27 }]}>{hours(today.screen_min)}</Text><Text style={kit.soft}>on your {device}</Text></View>
               <View><Text style={[kit.big, { fontSize: 27, color: today.distracting_min > 60 ? colors.warning : colors.text }]}>{hours(today.distracting_min)}</Text><Text style={kit.soft}>distracted</Text></View>
               <View><Text style={[kit.big, { fontSize: 27, color: colors.success }]}>{hours(today.focus_min)}</Text><Text style={kit.soft}>focused</Text></View>
             </View>
@@ -206,7 +212,7 @@ export default function FocusScreen() {
             }} />
           ))}
         </View>
-        <Text style={kit.soft}>When time is up the app closes. You can add five minutes twice a day, after a ten-second pause.</Text>
+        <Text style={kit.soft}>When time is up it closes. You can add five minutes twice a day, after a ten-second pause.</Text>
       </Sheet>
       {plan && <PlanSheet close={() => setPlan(false)} save={s => { setPlan(false); void change({ schedules: [...rules.schedules, s] }); }} />}
     </ScreenShell>

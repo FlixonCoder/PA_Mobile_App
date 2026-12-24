@@ -1,12 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Clipboard from 'expo-clipboard';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 import { ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   Pressable,
@@ -43,7 +42,8 @@ import { useVoice } from '@/features/chat/useVoice';
 import { ConversationPanel } from '@/features/voice/ConversationPanel';
 import { VoiceSettings } from '@/features/voice/VoiceSettings';
 import { useConversation } from '@/features/voice/useConversation';
-import { nativeVoice } from '@/lib/nativeVoice';
+import { readAppInfo } from '@/lib/appState';
+import { allowAudio, desktop, nativeVoice, plainError } from '@/lib/nativeVoice';
 import { Welcome, prompts } from '@/features/chat/Welcome';
 import { ScreenShell } from '@/components/ui/ScreenShell';
 import {
@@ -75,6 +75,11 @@ const PERSONA_LABEL_MAP: Record<PersonaName, string> = {
   mentor: 'Mentor',
   critic: 'Critic',
   motivator: 'Motivator',
+};
+
+const SCREENS: Record<string, Href> = {
+  open_health: '/health', open_focus: '/focus', open_notes: '/notes', open_mail: '/mail',
+  open_calendar: '/calendar', open_tasks: '/tasks', open_projects: '/projects', open_settings: '/settings',
 };
 
 const STATUS_META = {
@@ -211,6 +216,19 @@ export default function ChatScreen() {
     ]);
   }, [queryClient]);
 
+  /** Things Jarvis can do in the app itself when asked in chat. */
+  const { listen, off } = jarvis;
+  const controlApp = useCallback((action: string) => {
+    if (action === 'start_listening') void listen();
+    else if (action === 'stop_listening') off();
+    else if (action === 'open_microphone_permission' || action === 'open_notification_permission') {
+      if (desktop) showToast({ message: 'Windows Settings → Privacy → Microphone.' });
+      else void allowAudio(action === 'open_notification_permission')
+        .then(() => showToast({ message: 'That permission is on.' }))
+        .catch((e) => showToast({ message: plainError(e, 'Open Android Settings → Apps → tabs → Permissions.') }));
+    } else if (action in SCREENS) router.push(SCREENS[action]);
+  }, [listen, off, router, showToast]);
+
   const dispatchOutboxItem = useCallback(
     async (item: OutboxMessage) => {
       const { data } = await supabase.auth.getSession();
@@ -238,6 +256,7 @@ export default function ChatScreen() {
             content: item.content,
             persona: item.persona,
             pinned_project_id: item.pinned_project_id,
+            app: await readAppInfo(),
           },
           {
             onMeta: (meta) => {
@@ -272,6 +291,7 @@ export default function ChatScreen() {
             onCard: (card) => {
               if (card.type === 'device') {
                 // Jarvis asked this phone to do something. Say so if it could not.
+                if (card.command === 'app_control') { controlApp(String(card.args.action)); return; }
                 const request = JSON.stringify({ command: card.command, ...card.args });
                 if (!nativeVoice) showToast({ message: 'Open tabs on your phone to use Focus.' });
                 else {
@@ -320,7 +340,7 @@ export default function ChatScreen() {
         setStreamingMeta(null);
       }
     },
-    [invalidateDashboardCaches, owner, readReply, queryClient, setBackendStatus, showToast],
+    [controlApp, invalidateDashboardCaches, owner, readReply, queryClient, setBackendStatus, showToast],
   );
 
   useEffect(() => {
@@ -525,11 +545,7 @@ export default function ChatScreen() {
         </Pressable>
       ) : null}
 
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        keyboardVerticalOffset={Platform.OS === 'ios' ? 60 : 0}
-      >
+      <View style={styles.flex}>
         <FlatList
           style={(voice.mode !== 'idle' || talking) && styles.hidden}
           inverted={listRows.length > 0}
@@ -638,7 +654,9 @@ export default function ChatScreen() {
                     </Pressable>
                   )}
                 </View>
-                <SafeMarkdown content={m.content} />
+                {!m.content.trim() && m.status !== 'streaming' && !m.cards?.length
+                  ? <Text style={styles.noReply}>No answer came back. Send that again.</Text>
+                  : <SafeMarkdown content={m.content} />}
                 {Array.isArray(m.cards)
                   ? m.cards.map((card, idx) => {
                       if (!card || typeof card !== 'object') return null;
@@ -761,7 +779,7 @@ export default function ChatScreen() {
             </View>
           </View>
         )}
-      </KeyboardAvoidingView>
+      </View>
 
       <VoiceSettings visible={voiceSettings} close={() => setVoiceSettings(false)} jarvis={jarvis} voice={voice} />
 
@@ -1015,6 +1033,7 @@ const styles = StyleSheet.create({
     paddingVertical: space.md,
   },
   emptyBox: { flexGrow: 1, justifyContent: 'center' },
+  noReply: { color: colors.textMuted, fontSize: 14, fontStyle: 'italic' },
   userBubble: {
     alignSelf: 'flex-end',
     maxWidth: '84%',

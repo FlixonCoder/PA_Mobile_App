@@ -6,6 +6,8 @@
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
+import { desktop } from '@/lib/desktop';
+
 export interface KeyValueStore {
   getItemAsync(key: string): Promise<string | null>;
   setItemAsync(key: string, value: string): Promise<void>;
@@ -25,6 +27,7 @@ const isWebLocalStorageAvailable = (): boolean =>
 
 const defaultStore: KeyValueStore = {
   async getItemAsync(key: string): Promise<string | null> {
+    if (desktop) return desktop.secureGet(key); // Encrypted with your Windows account.
     if (isWebLocalStorageAvailable()) {
       return window.localStorage.getItem(key);
     }
@@ -35,6 +38,7 @@ const defaultStore: KeyValueStore = {
     }
   },
   async setItemAsync(key: string, value: string): Promise<void> {
+    if (desktop) return desktop.secureSet(key, value);
     if (isWebLocalStorageAvailable()) {
       window.localStorage.setItem(key, value);
       return;
@@ -46,6 +50,7 @@ const defaultStore: KeyValueStore = {
     }
   },
   async deleteItemAsync(key: string): Promise<void> {
+    if (desktop) return desktop.secureSet(key, null);
     if (isWebLocalStorageAvailable()) {
       window.localStorage.removeItem(key);
       return;

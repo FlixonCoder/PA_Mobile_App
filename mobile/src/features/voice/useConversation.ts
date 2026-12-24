@@ -61,12 +61,15 @@ export function useConversation() {
     } finally { setConnecting(false); }
   }, [showToast]);
 
+  const listen = useCallback(() => begin('listen'), [begin]);
+  const off = useCallback(() => nativeVoice?.disable(), []);
+
   return {
     ...status, talking, connecting, available: !!nativeVoice,
     meter: Math.min(1, Math.sqrt(status.level / 2500)),
-    listen: () => begin('listen'), talk: () => begin('talk'), note: () => begin('note'),
+    listen, talk: () => begin('talk'), note: () => begin('note'),
     finish: () => nativeVoice?.finishTurn(), cancel: () => nativeVoice?.cancelTurn(),
-    off: () => nativeVoice?.disable(),
+    off,
   };
 }
 

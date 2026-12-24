@@ -30,6 +30,7 @@ export function stripRemoteImages(markdown: string): string {
 
 export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
   const safe = stripRemoteImages(raw);
+  const breaks = (text: string) => text.replace(/<br\s*\/?>/gi, '\n');
   const lines = safe.replace(/\r\n/g, '\n').split('\n');
   const blocks: MarkdownBlock[] = [];
   let i = 0;
@@ -81,7 +82,7 @@ export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
           .replace(/^\|/, '')
           .replace(/\|$/, '')
           .split('|')
-          .map((c) => c.trim());
+          .map((c) => breaks(c).trim());
       const headers = parseRow(line);
       i += 2;
       const rows: string[][] = [];
@@ -246,7 +247,7 @@ export function SafeMarkdown({ content }: { content: string }) {
               <View style={[styles.tableRow, styles.tableHeaderRow]}>
                 {block.headers.map((h, ci) => (
                   <Text key={ci} style={styles.tableHeaderCell}>
-                    {h}
+                    {renderInline(h)}
                   </Text>
                 ))}
               </View>
@@ -254,7 +255,7 @@ export function SafeMarkdown({ content }: { content: string }) {
                 <View key={ri} style={styles.tableRow}>
                   {r.map((cell, ci) => (
                     <Text key={ci} style={styles.tableCell}>
-                      {cell}
+                      {renderInline(cell)}
                     </Text>
                   ))}
                 </View>
