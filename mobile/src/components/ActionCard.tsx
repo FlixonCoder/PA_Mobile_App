@@ -166,7 +166,7 @@ export function ActionCard({ card }: ActionCardProps) {
         </Text>
       ) : null}
 
-      {card.tainted ? (
+      {card.tainted && status === 'proposed' ? (
         <Text style={styles.warnText}>
           This suggestion uses outside information. Review it before confirming.
         </Text>

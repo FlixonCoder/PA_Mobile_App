@@ -65,7 +65,8 @@ export function VoiceSettings({ visible, close, jarvis, voice }: {
     <Sheet title="Hey Jarvis" visible={visible} close={close}>
       <Text style={kit.soft}>
         Say “Hey Jarvis” and carry straight on, like “Hey Jarvis, move my lab to four”. After an
-        answer, just reply. You don’t need to say it again.
+        answer, just reply. You don’t need to say it again. To finish, say “go to sleep”, “that’s all”,
+        or “thanks, Jarvis”.
       </Text>
       {microphone === false && (
         <View style={kit.row}>
@@ -90,7 +91,10 @@ export function VoiceSettings({ visible, close, jarvis, voice }: {
             onPress={() => { setKeen(i); nativeVoice?.setSensitivity(i); }} />
         ))}
       </View>
-      <Text style={kit.faint}>Use Keen in noisy rooms. Use Strict if it wakes by mistake.</Text>
+      <Text style={kit.faint}>
+        On Normal and Keen, if Jarvis only half hears its name it checks the words on your server and
+        stays silent unless you were calling. Strict never guesses. Use Keen in noisy rooms.
+      </Text>
 
       <View style={kit.line} />
       <View style={kit.row}>

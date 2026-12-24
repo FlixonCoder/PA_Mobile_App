@@ -19,6 +19,7 @@ To update, run **Build Jarvis.cmd** again. To remove it, use Windows Settings �
 | --- | --- |
 | Press **Ctrl + Alt + J** in any app | Talk to Jarvis. Press it again when you've finished, or just pause |
 | Say **“Hey Jarvis”** | The same, hands-free. Turn it on from the tray icon, the first pop-up, or the radio icon |
+| Say **“go to sleep”**, “that’s all”, or “thanks, Jarvis” | End the conversation. A falling tone confirms it. “Hey Jarvis” wakes it again |
 | Right-click the tray icon | Talk, talk out an idea, start a focus session, turn listening on or off, quit |
 | Click the tray icon | Open the full app |
 
@@ -31,6 +32,7 @@ Answers, reminders, and urgent mail appear in a small pop-up at the bottom right
 - **Reminders** ring on both. Turn the computer's off in the radio menu. Anything due while the computer was locked or asleep appears when you're back.
 - **Both devices hear “Hey Jarvis”?** The first to reach the backend answers. The other stays quiet.
 - **Locked computer:** the same rule as the phone. Jarvis can add things, but won't read out, change, or delete.
+- **Half-heard calls:** on Normal and Keen, a doubtful “Hey Jarvis” is checked on your server first. If you weren't calling, nothing shows and nothing sounds. Strict never sends a doubtful clip.
 - **Microphone:** with “Hey Jarvis” on, Windows shows its microphone icon all the time. With it off, the microphone opens only while you're talking.
 
 ## Folders

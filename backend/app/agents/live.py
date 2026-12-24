@@ -23,7 +23,7 @@ from app.db.repos.actions import list_recent_actions
 from app.db.repos.gmail import get_gmail_account
 from app.db.repos.notes import list_notes
 from app.db.repos.planner import list_projects, list_tasks
-from app.health.service import health_summary
+from app.health.service import food_lines, health_summary
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +158,9 @@ async def live_state(
             f"{today['water_ml']} of {goals.get('water_ml')} ml water, "
             f"{today['exercise_min']} min exercise"
         )
+        left = health.get("left_today") or {}
+        lines.append(f"Left today: {left.get('kcal')} kcal, {left.get('protein_g')} g protein")
+        lines += [f"- {line}" for line in food_lines(health, ids=True)]
     else:
         lines.append("Health today: nothing logged")
     if notes:

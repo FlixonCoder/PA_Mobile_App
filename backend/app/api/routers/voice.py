@@ -107,7 +107,9 @@ async def hands_free(request: Request, user_id: VoiceUser, services: ServicesDep
     audio, extension = await read_audio(request, MAX_CLIP)
     if extension != "wav":
         raise APIError(415, "VOICE_FORMAT", "Expected a WAV recording.")
-    text = await services.groq.transcribe(user_id, audio, extension)
+    text = await services.groq.transcribe(
+        user_id, audio, extension, hint=device.sure or not device.wake
+    )
     # The app shows what was heard, so a misheard request is easy to spot.
     return {**await handle_turn(services, user_id, text, device), "heard": text[:400]}
 

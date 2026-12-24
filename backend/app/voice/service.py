@@ -26,31 +26,41 @@ from app.db.repos.memory import get_pinned_facts
 from app.db.repos.scheduler import get_user_profile, list_upcoming_reminders
 from app.db.repos.usage import get_user_daily_tokens
 from app.errors import APIError
+from app.llm.registry import TierName
 from app.notifications.push import resolve_timezone
 from app.scheduler.reminders import materialize_reminders_for_user
 
 if TYPE_CHECKING:
     from app.state import AppServices
 
-_STOP = {
-    "stop", "cancel", "never mind", "nevermind", "nothing", "go away", "that's all", "thats all",
-    "that is all", "goodbye", "bye", "ok bye", "no thanks", "no thank you",
-}  # fmt: skip
 # What Whisper writes for near-silence. Only trusted as speech right after the wake phrase.
 _PHANTOM = {"", "you", "thank you", "thanks for watching", "thank you for watching", "bye", "uh"}
 _SOUNDALIKE = {
     "travis", "charles", "darwin", "service", "services", "jar", "jars", "harvest", "john",
     "javed", "nervous", "jacket", "jasmine", "marvin", "arvind",
 }  # fmt: skip
+# The sleep word. Everything said has to be a goodbye, so "thanks, now add milk" still adds milk.
+_BYE = (
+    r"(?:that(?:'?s| is|'ll be| will be)? (?:all|it|everything|enough)|"
+    r"(?:(?:i'm|i am|we're|we are) )?(?:all )?(?:done|finished)|i'm good|"
+    r"go (?:back )?to sleep|sleep(?: mode| now)?|good ?night|good ?bye|bye(?: bye)?|"
+    r"stop(?: listening| talking)?|"
+    r"(?:there's )?nothing(?: else| more)?|never ?mind|cancel|go away|see you(?: later| soon)?|"
+    r"talk (?:to you )?later|you can (?:go|sleep|rest)(?: now)?|stand down|dismissed|be quiet|"
+    r"shut up|(?:no )?thank you|(?:no )?thanks)"
+)
+_PAD = (
+    r"(?:ok|okay|alright|all right|yeah|yes|yep|no|nope|now|then|please|and|so|well|hey|cool|great|"
+    r"perfect|for (?:now|today|tonight|the day)|(?:very|so) much|a lot|again|buddy|man)"
+)
+_FIRM_YES = re.compile(r"(?:yes|yeah|yep|yup|sure)\b")
+_SLEEP = re.compile(rf"(?:{_PAD} )*{_BYE}(?: (?:{_PAD}|{_BYE}))*")
 _NOTE = re.compile(
     r"\b(?:(?:take|make|start|record|save|write)\s+(?:down\s+)?(?:a|an|this|my|the)\s+"
     r"(?:quick\s+|voice\s+|new\s+)?(?:note|idea|memo)|note (?:this|something|it) down|"
     r"brain ?dump|(?:i(?:'ve| have)?(?: just)?(?: got| had)?|got|have) (?:an|this|a new|another)"
     r" idea)\b[\s:,.!-]*",
     re.I,
-)
-_HARD = re.compile(
-    r"\b(?:plan|resched\w*|move|every|all my|clear|cancel|between|before|after|fit|swap)\b", re.I
 )
 
 VOICE_PROMPT = (
@@ -84,6 +94,8 @@ class DeviceState(BaseModel):
     device: Literal["phone", "computer"] = "phone"
     locked: bool = True
     wake: bool = False
+    # False when the device only half heard the phrase and wants the words checked first.
+    sure: bool = True
     screen_min: int | None = Field(default=None, ge=0, le=1440)
     pickups: int | None = Field(default=None, ge=0, le=5000)
     apps: list[AppMinutes] = Field(default_factory=list, max_length=8)
@@ -124,13 +136,34 @@ class VoiceMemory:
         return out
 
 
-def strip_wake(text: str) -> tuple[str, bool]:
-    """Return the request without the wake phrase, and whether it was really addressed to us."""
+def _is_name(word: str) -> bool:
+    word = re.sub(r"[^a-z]", "", word.lower())
+    return len(word) >= 5 and SequenceMatcher(None, word, "jarvis").ratio() >= 0.75
+
+
+def wants_sleep(text: str) -> bool:
+    """The sleep word: "go to sleep", "that's all", "thank you Jarvis, I'm done for now"."""
+    said = " ".join(w for w in text.casefold().replace("’", "'").split() if not _is_name(w))
+    plain = " ".join(re.sub(r"[^\w' ]+", " ", said).split())
+    return bool(_SLEEP.fullmatch(plain))
+
+
+def strip_wake(text: str, *, sure: bool = True) -> tuple[str, bool]:
+    """Return the request without the wake phrase, and whether it was really addressed to us.
+
+    When the device wasn't `sure`, the name itself has to be in the words.
+    """
     words = text.strip().split()
     head = [re.sub(r"[^a-z]", "", w.lower()) for w in words[:6]]
-    for i, word in enumerate(head):
-        if len(word) >= 5 and SequenceMatcher(None, word, "jarvis").ratio() >= 0.75:
-            return " ".join(words[i + 1 :]).lstrip(" ,.!?-"), True
+    for i, word in enumerate(words[:8]):
+        if _is_name(word):
+            rest = words[i + 1 :]
+            # Called twice: "Hey Jarvis. Hey Jarvis, add milk".
+            while again := next((j for j, w in enumerate(rest[:2]) if _is_name(w)), -1) + 1:
+                rest = rest[again:]
+            return " ".join(rest).lstrip(" ,.!?-"), True
+    if not sure:
+        return text.strip(), False
     return text.strip(), not any(word in _SOUNDALIKE for word in head[:4])
 
 
@@ -144,15 +177,19 @@ async def handle_turn(
     text = transcript.strip()
     memory = services.voice_memory.setdefault(user_id, VoiceMemory())
     if device.wake:
-        text, addressed = strip_wake(text)
+        text, addressed = strip_wake(text, sure=device.sure)
         if not addressed or memory.heard_elsewhere(device.device, text):
             return _reply("")
         if not text:
             return _reply("Yes?", listen=True)
     plain = text.strip(" .!?,").casefold().replace("’", "'")
-    if plain in _STOP or (not device.wake and plain in _PHANTOM):
+    if not device.wake and plain in _PHANTOM:
         memory.pending = None
         return _reply("")
+    # "Yes, thank you" answers a question. "Okay, bye" must never confirm a delete.
+    if wants_sleep(text) and not (memory.pending and _FIRM_YES.match(plain)):
+        memory.pending = None
+        return _reply("", sleep=True)  # Not saved, and no model call. The device plays a tone.
 
     async with services.get_user_lock(user_id):
         if memory.pending is not None:
@@ -195,7 +232,8 @@ async def _assistant_turn(
     services: AppServices, user_id: UUID, text: str, device: DeviceState, memory: VoiceMemory
 ) -> dict[str, Any]:
     quota = services.settings.daily_token_limit
-    if quota > 0 and await get_user_daily_tokens(user_id, services.db) >= quota:
+    used = await get_user_daily_tokens(user_id, services.db) if quota > 0 else 0
+    if quota > 0 and used >= quota:
         return _reply("I've used today's AI allowance. Your tasks and calendar still work.")
 
     profile = await get_user_profile(user_id, services.db)
@@ -217,6 +255,11 @@ async def _assistant_turn(
     previous = next((m["content"] for m in reversed(spoken) if m["role"] == "user"), "")
     # Opening screens needs the app in front, which a spoken request can't count on.
     names = (select_tool_names(text, previous) | {"web_search"}) - {"app_control"}
+    # The small model invented answers here. Past 80% of the day's tokens it is still better than
+    # silence.
+    tier: TierName = "max"
+    if quota > 0 and used >= quota * 0.8:
+        tier = "mid"
     if device.locked:
         names &= LOCKED_TOOLS
         history = spoken
@@ -263,7 +306,7 @@ async def _assistant_turn(
     )
     message = "<context>\n" + "\n".join(context) + f"\n</context>\n\n{text}"
     row = await create_assistant_message(
-        user_id, services.db, persona="assistant", tier="mid", model="voice"
+        user_id, services.db, persona="assistant", tier=tier, model="voice"
     )
     message_id = str(row["id"])
     cards: list[dict[str, Any]] = []
@@ -271,7 +314,7 @@ async def _assistant_turn(
         raw, cards, usage = await services.executor.run_tool_loop(
             user_id,
             messages=[*system, *history, {"role": "user", "content": message}],
-            tier="max" if _HARD.search(text) else "mid",
+            tier=tier,
             toolset="all",
             tool_names=frozenset(names),
             tainted=False,

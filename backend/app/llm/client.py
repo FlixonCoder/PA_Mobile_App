@@ -76,6 +76,9 @@ class MissingToolError(APIError):
         self.tool = tool
 
 
+_HEARD_HINT = "Hey Jarvis, remind me at 5 pm. Two rotis, dal, 250 ml water."
+
+
 def _missing_tool(resp: httpx.Response) -> str | None:
     try:
         text = str(resp.json()["error"]["message"])
@@ -155,8 +158,14 @@ class GroqClient:
                 event.key_label,
             )
 
-    async def transcribe(self, user_id: UUID, audio: bytes, extension: str) -> str:
-        """Transcribe a short voice draft. Never include audio or provider text in errors."""
+    async def transcribe(
+        self, user_id: UUID, audio: bytes, extension: str, *, hint: bool = True
+    ) -> str:
+        """Transcribe a short voice draft. Never include audio or provider text in errors.
+
+        `hint` False leaves out the example words. Whisper can repeat them back for noise, which
+        would pass off a rustle as "Hey Jarvis".
+        """
         model = self._registry.transcription_model
         try:
             lease = await self._pool.acquire([model], est_tokens=1)
@@ -178,7 +187,7 @@ class GroqClient:
                     "model": model,
                     "response_format": "json",
                     "temperature": "0",
-                    "prompt": "Hey Jarvis, remind me at 5 pm. Two rotis, dal, 250 ml water.",
+                    **({"prompt": _HEARD_HINT} if hint else {}),
                 },
                 timeout=30,
             )

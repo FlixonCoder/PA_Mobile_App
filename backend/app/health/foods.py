@@ -13,7 +13,8 @@ from typing import Any
 
 NUTRIENTS = ("kcal", "protein_g", "carbs_g", "fat_g", "fibre_g")
 _FILLER = re.compile(r"\b(?:a|an|the|of|some|home ?made|plain|hot|fresh|with|small|large)\b")
-_GRAMS = re.compile(r"^(?:g|gm|gms|gram|grams|ml)$")
+_WEIGHT = re.compile(r"^(?:(k)(?:g|gs|ilo\w*)|g|gms?|grams?|ml|(l)(?:t|tr|it\w*)?)\b")
+_HEAVIEST = 3000.0  # Grams of one food in one meal. More means the number was already in grams.
 # Household measures in grams, used only when the food's own serving is a different measure.
 _MEASURES = {
     "katori": 150.0, "bowl": 200.0, "cup": 200.0, "plate": 300.0, "glass": 250.0,
@@ -52,22 +53,36 @@ def find_food(name: str) -> dict[str, Any] | None:
     return None
 
 
+def _grams(quantity: float, unit: str) -> float | None:
+    """The weight when the unit is one, such as "g", "g cooked", "grams (1 cup)", or "kg"."""
+    weight = _WEIGHT.match(unit)
+    if not weight:
+        return None
+    grams = quantity * (1000 if weight.group(1) or weight.group(2) else 1)
+    return max(1.0, min(_HEAVIEST, grams))
+
+
 def resolve_food(item: dict[str, Any]) -> dict[str, Any]:
     """Return one loggable row. Known foods use the table; others keep the model's estimate."""
     name = str(item.get("name") or "Food").strip()[:120]
-    quantity = max(0.05, min(50.0, float(item.get("quantity") or 1)))
+    raw = float(item.get("quantity") or 1)
+    quantity = max(0.05, min(50.0, raw))
     unit = str(item.get("unit") or "").strip()[:40]
-    unit_key = _singular(_norm(unit))
+    unit_key = _singular((_norm(unit).split() or [""])[0])
+    grams = _grams(raw, _norm(unit))
     known = find_food(name)
     if known is not None:
         serving = _norm(str(known["serving"]))
-        if _GRAMS.match(_norm(unit)):
-            # "100 g" arrives as quantity 100. Clamp separately since grams run far above 50.
-            grams = max(1.0, min(3000.0, float(item.get("quantity") or known["grams"])))
+        each = float(known["grams"])
+        if unit_key in _MEASURES and unit_key not in serving:
+            each = _MEASURES[unit_key]
+        if grams is None and raw * each > _HEAVIEST:
+            grams = min(_HEAVIEST, raw)  # "200" of rice is 200 g, never 200 bowls.
+        if grams is not None:
             factor = grams / float(known["grams"])
             label = f"{grams:g} g"
         elif unit_key in _MEASURES and unit_key not in serving:
-            factor = quantity * _MEASURES[unit_key] / float(known["grams"])
+            factor = quantity * each / float(known["grams"])
             label = f"{quantity:g} {unit}"
         else:
             factor = quantity
@@ -77,5 +92,6 @@ def resolve_food(item: dict[str, Any]) -> dict[str, Any]:
     row = {k: round(max(0.0, min(5000.0, float(item.get(k) or 0))), 1) for k in NUTRIENTS}
     if not row["kcal"]:
         row["kcal"] = round(4 * row["protein_g"] + 4 * row["carbs_g"] + 9 * row["fat_g"], 1)
-    raw = float(item.get("quantity") or 1)
+    if grams is not None and row["kcal"] > 9 * grams:
+        row["kcal"] = round(9 * grams, 1)  # Pure fat. Nothing holds more energy than that.
     return {"title": name, "quantity": f"{raw:g} {unit}".strip(), "estimated": True, **row}

@@ -17,6 +17,7 @@ import httpx
 from app.llm.client import GroqClient
 from app.news.extract import extract_article
 from app.search.ddg import DDG_HTML_URL, SearchHit, parse_ddg_html, select_diverse_hits
+from app.search.news_rss import parse_news_rss, rss_url
 from app.web.safe_fetch import (
     DnsResolver,
     DomainRateLimiter,
@@ -203,6 +204,39 @@ class WebSearchService:
             f"[{i + 1}] {hit.title}: {text[:180]}" for i, (hit, text) in enumerate(excerpts)
         )
 
+    async def _headlines(
+        self, user_id: UUID | None, query: str, *, groq: GroqClient | None
+    ) -> dict[str, Any] | None:
+        """Recent headlines, for when web search is blocked. None when that fails too."""
+        try:
+            resp = await safe_fetch(
+                rss_url(query),
+                client=self._http_client,
+                timeout=6.0,
+                max_bytes=1_000_000,
+                resolver=self._resolver,
+            )
+        except (FetchError, SSRFBlockedError, FetchTooLargeError, FetchContentTypeError):
+            return None
+        hits = parse_news_rss(resp.text)
+        if not hits:
+            return None
+        digest = await self._synthesize_evidence(
+            user_id, query, [(hit, hit.snippet) for hit in hits], groq=groq
+        )
+        return {
+            "query": query,
+            "digest": digest,
+            "note": "Full search was unavailable. These are recent news headlines only.",
+            "sources": [
+                {"index": i, "title": h.title, "url": h.url, "domain": h.domain,
+                 "snippet": h.snippet}
+                for i, h in enumerate(hits[:3], start=1)
+            ],
+            "partial": True,
+            "cached": False,
+        }  # fmt: skip
+
     async def _run_search_pipeline(
         self,
         user_id: UUID | None,
@@ -227,6 +261,8 @@ class WebSearchService:
             self._failure_streak += 1
             wait_s = min(600.0, 30.0 * (2 ** max(0, self._failure_streak - 1)))
             self._backoff_until = time.monotonic() + wait_s
+            if headlines := await self._headlines(user_id, search_query, groq=groq):
+                return headlines
             return {
                 "query": search_query,
                 "digest": "",
@@ -242,6 +278,9 @@ class WebSearchService:
         hits = parse_ddg_html(ddg_resp.text)
         chosen = select_diverse_hits(hits, max_results=max_results)
         if not chosen:
+            # DuckDuckGo also blocks by sending a page without results.
+            if headlines := await self._headlines(user_id, search_query, groq=groq):
+                return headlines
             return {
                 "query": search_query,
                 "digest": "No web search results matched this query.",
@@ -292,6 +331,8 @@ class WebSearchService:
         now = time.monotonic()
         if now < self._backoff_until:
             wait_left = max(1, int(self._backoff_until - now))
+            if headlines := await self._headlines(user_id, clean_query, groq=groq):
+                return headlines
             return {
                 "query": clean_query,
                 "digest": "",
@@ -321,6 +362,6 @@ class WebSearchService:
                 "error": "Search time-box (20s) exceeded.",
             }
 
-        if res.get("sources") and not res.get("error"):
+        if res.get("sources") and not res.get("error") and not res.get("partial"):
             self._set_cached(cache_key, res)
         return res

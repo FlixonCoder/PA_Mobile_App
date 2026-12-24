@@ -124,10 +124,10 @@ function start() {
   watchPresence(locked => { drawOverlay(); if (locked) void tellVoice('lock').catch(() => {}); });
   powerMonitor.on('resume', () => void tellVoice('reopen').catch(() => {}));
 
-  const deviceState = (viaWake: boolean) => {
+  const deviceState = (viaWake: boolean, sure: boolean) => {
     const locked = isLocked(), day = guard.day(0);
     return {
-      device: 'computer', locked, wake: viaWake,
+      device: 'computer', locked, wake: viaWake, sure,
       ...(locked || !day ? {} : {
         screen_min: Math.min(1440, day.screen_min), apps: day.apps.slice(0, 6).map(a => ({ app: a.app.slice(0, 60), minutes: Math.min(1440, a.minutes) })),
         ...(guard.describe() ? { focus: guard.describe() } : {}),
@@ -235,10 +235,10 @@ function start() {
       waiting.delete(id);
       if (error !== null) call?.no(new Error(error)); else call?.ok(value);
     },
-    ask: async (wav: Uint8Array, viaWake: boolean) => {
-      const turn = readTurn(await post('/v1/chat/hands-free', 'audio/wav', wav, deviceState(viaWake)), viaWake, {
+    ask: async (wav: Uint8Array, viaWake: boolean, sure: boolean) => {
+      const turn = readTurn(await post('/v1/chat/hands-free', 'audio/wav', wav, deviceState(viaWake, sure)), viaWake, {
         reminders: list => reminders.replace(list), command: c => guard.command(c), expired: clearSession,
-      });
+      }, sure);
       main.webContents.send('changed');
       return turn;
     },

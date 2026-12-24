@@ -45,7 +45,7 @@ function drawVoice(view: OverlayView) {
   if (key === drawn) return;
   drawn = key;
   words.replaceChildren(el('h2', TITLE[wake] ?? 'Jarvis'));
-  if (wake === 'command') words.append(el('p', 'Just pause when you’re finished.'));
+  if (wake === 'command') words.append(el('p', 'Just pause when you’re finished, or say “go to sleep”.'));
   if (wake === 'note') words.append(el('p', 'Take your time. Pause for four seconds to save.'));
   if (wake === 'speaking') { if (heard) words.append(el('p', `“${heard}”`)); words.append(el('p', answer, 'answer')); }
   const mic = wake === 'command' || wake === 'note';

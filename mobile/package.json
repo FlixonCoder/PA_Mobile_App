@@ -1,6 +1,6 @@
 {
   "name": "mobile",
-  "version": "2.0.1",
+  "version": "2.0.3",
   "main": "expo-router/entry",
   "dependencies": {
     "@expo-google-fonts/space-grotesk": "^0.4.1",

@@ -6,7 +6,7 @@ import base64
 import json
 import logging
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from typing import Any
 from uuid import UUID
 
@@ -44,6 +44,10 @@ def meal_for_hour(hour: int) -> str:
     if 16 <= hour < 19:
         return "snack"
     return "dinner"
+
+
+MEAL_HOURS = {"breakfast": 8, "lunch": 13, "snack": 17, "dinner": 20}
+MEALS = tuple(MEAL_HOURS)
 
 
 async def user_now(user_id: UUID, db: SupabaseRestClient) -> datetime:
@@ -99,6 +103,10 @@ async def log_food_items(
     if meal is None or when is None:
         local = await user_now(user_id, db)
         if when is None:
+            # "Add my breakfast", said at night, belongs to the morning.
+            usual = local.replace(hour=MEAL_HOURS.get(meal or "", 0), minute=0, second=0)
+            if meal and meal != meal_for_hour(local.hour) and usual < local:
+                local = usual
             when = local.astimezone(UTC).isoformat()
         else:
             local = datetime.fromisoformat(when.replace("Z", "+00:00")).astimezone(local.tzinfo)
@@ -164,6 +172,36 @@ def total_logs(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     return {k: round(v) if isinstance(v, float) and k != "weight_kg" else v for k, v in out.items()}
 
 
+def _local(row: dict[str, Any], tz: tzinfo | None) -> datetime:
+    return datetime.fromisoformat(str(row["logged_at"]).replace("Z", "+00:00")).astimezone(tz)
+
+
+def food_lines(summary: dict[str, Any], *, ids: bool = False) -> list[str]:
+    """What was eaten today, one line for each meal, with totals that are already added up."""
+    rows = [r for r in summary.get("logged_today") or [] if r.get("kind") == "food"]
+    out = []
+    for meal, kcal in (summary.get("kcal_by_meal") or {}).items():
+        items = "; ".join(
+            (f"[{str(r['log_id'])[:8]}] " if ids else "")
+            + f"{r['what']}, {r['amount']}, {round(float(r.get('kcal') or 0))} kcal"
+            for r in rows
+            if r.get("meal") == meal
+        )
+        out.append(f"{meal.capitalize()}, {kcal} kcal: {items}")
+    return out
+
+
+async def day_logs(user_id: UUID, db: SupabaseRestClient, moment: datetime) -> list[dict[str, Any]]:
+    """Everything logged on one local day. `moment` must carry the user's time zone."""
+    start = moment.replace(hour=0, minute=0, second=0, microsecond=0)
+    return await list_health_logs(
+        user_id,
+        db,
+        start=start.astimezone(UTC).isoformat(),
+        end=(start + timedelta(days=1)).astimezone(UTC).isoformat(),
+    )
+
+
 async def health_summary(
     user_id: UUID, db: SupabaseRestClient, *, days: int = 1
 ) -> dict[str, Any]:
@@ -179,8 +217,7 @@ async def health_summary(
     goals = await get_health_goals(user_id, db) or DEFAULTS
     by_day: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
-        when = datetime.fromisoformat(str(row["logged_at"]).replace("Z", "+00:00"))
-        by_day.setdefault(when.astimezone(local.tzinfo).date().isoformat(), []).append(row)
+        by_day.setdefault(_local(row, local.tzinfo).date().isoformat(), []).append(row)
     today = by_day.get(midnight.date().isoformat(), [])
     out: dict[str, Any] = {
         "date": midnight.date().isoformat(),
@@ -194,9 +231,21 @@ async def health_summary(
                 "amount": r.get("quantity") or r.get("amount"),
                 "kcal": r.get("kcal"),
                 "meal": r.get("meal"),
+                "time": f"{_local(r, local.tzinfo):%H:%M}",
             }
-            for r in today[-20:]
+            for r in today[-40:]
         ],
+    }
+    # Worked out here, because a language model gets sums wrong.
+    totals = out["today"]
+    out["left_today"] = {
+        k: max(0, round(float(goals.get(k) or 0) - totals[k]))
+        for k in ("kcal", "protein_g", "water_ml")
+    }
+    out["kcal_by_meal"] = {
+        meal: round(sum(float(r.get("kcal") or 0) for r in today if r.get("meal") == meal))
+        for meal in MEALS
+        if any(r.get("meal") == meal for r in today)
     }
     if days > 1:
         keep = ("kcal", "protein_g", "water_ml", "exercise_min", "sleep_min", "weight_kg")

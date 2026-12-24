@@ -29,7 +29,7 @@ export function ConversationPanel({ voice }: { voice: Conversation }) {
       {wake === 'speaking' && <Text style={styles.answer}>{voice.answer}</Text>}
       <Text style={styles.hint}>
         {wake === 'note' ? 'Take your time. Pause for four seconds or tap Done.'
-          : wake === 'command' ? 'Just pause when you’re finished.'
+          : wake === 'command' ? 'Just pause when you’re finished. Say “go to sleep” to end.'
             : wake === 'speaking' ? 'Say “Hey Jarvis” to interrupt.' : ' '}
       </Text>
       <View style={styles.row}>

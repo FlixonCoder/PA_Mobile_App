@@ -58,6 +58,24 @@ async def delete_health_log(
     return rows[0] if rows else None
 
 
+async def get_health_log(
+    user_id: UUID, db: SupabaseRestClient, log_id: str
+) -> dict[str, Any] | None:
+    rows = await db.select(
+        "health_logs", params={"user_id": f"eq.{user_id}", "id": f"eq.{log_id}", "select": "*"}
+    )
+    return rows[0] if rows else None
+
+
+async def update_health_log(
+    user_id: UUID, db: SupabaseRestClient, log_id: str, patch: dict[str, Any]
+) -> dict[str, Any] | None:
+    rows = await db.update(
+        "health_logs", params={"user_id": f"eq.{user_id}", "id": f"eq.{log_id}"}, payload=patch
+    )
+    return rows[0] if rows else None
+
+
 async def get_health_goals(user_id: UUID, db: SupabaseRestClient) -> dict[str, Any] | None:
     rows = await db.select("health_goals", params={"user_id": f"eq.{user_id}", "select": "*"})
     return rows[0] if rows else None

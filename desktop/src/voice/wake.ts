@@ -19,7 +19,17 @@ const MEL = 76 * 32;
 const EMB = 16 * 96;
 const SLEEP_AFTER = 25; // 2 s of quiet
 const PARKED = 15; // 1.2 s, longer than the phrase
-const LEVELS = [[0.75, 0.5], [0.5, 0.25], [0.35, 0.15]] as const;
+/**
+ * For each strength, one clear frame or two moderate ones in a row. The first pair is certain. The
+ * second is "maybe": the words are checked before Jarvis makes any sound. Zero turns it off.
+ */
+const LEVELS = [
+  { sure: [0.75, 0.5], maybe: null },
+  { sure: [0.5, 0.25], maybe: [0.35, 0.15] },
+  { sure: [0.5, 0.25], maybe: [0.2, 0.08] },
+] as const;
+const DOUBT = 6; // Half a second for a "maybe" to become certain. Scores climb as the phrase ends.
+export type Heard = 'no' | 'maybe' | 'sure';
 
 export function loudness(frame: Int16Array) {
   let total = 0;
@@ -41,6 +51,8 @@ export class WakeWord {
   private floor = 60;
   private quiet = 0;
   private run = 0;
+  private maybeRun = 0;
+  private doubt = 0;
   private cooldown = 0;
 
   constructor(private nets: WakeNets) { this.reset(); }
@@ -50,11 +62,11 @@ export class WakeWord {
     this.mel = new Float32Array(MEL).fill(1);
     this.emb = new Float32Array(EMB);
     this.parked = [];
-    this.quiet = this.run = this.cooldown = 0;
+    this.quiet = this.run = this.cooldown = this.maybeRun = this.doubt = 0;
   }
 
-  /** Feed 80 ms. True means the phrase was just heard. Models sleep through silence. */
-  async feed(frame: Int16Array): Promise<boolean> {
+  /** Feed 80 ms. Says whether the phrase was just heard. Models sleep through silence. */
+  async feed(frame: Int16Array): Promise<Heard> {
     const energy = loudness(frame);
     // The floor drops quickly and rises slowly, so speech doesn't become the new normal.
     this.floor += (energy - this.floor) * (energy < this.floor ? 0.2 : 0.004);
@@ -62,21 +74,32 @@ export class WakeWord {
     if (this.quiet > SLEEP_AFTER) {
       this.parked.push(frame.slice());
       if (this.parked.length > PARKED) this.parked.shift();
-      return false;
+      return 'no';
     }
-    let heard = false;
-    for (const old of this.parked.splice(0)) heard = this.decide(await this.process(old)) || heard;
-    return this.decide(await this.process(frame)) || heard;
+    let heard: Heard = 'no';
+    for (const old of [...this.parked.splice(0), frame]) {
+      const now = this.decide(await this.process(old));
+      if (now !== 'no' && heard !== 'sure') heard = now;
+    }
+    return heard;
   }
 
-  private decide(score: number) {
-    if (this.cooldown > 0) { this.cooldown--; this.run = 0; return false; }
-    const [high, low] = LEVELS[this.sensitivity];
-    this.run = score > low ? this.run + 1 : 0;
-    if (score <= high && this.run < 2) return false;
-    this.run = 0;
+  private decide(score: number): Heard {
+    if (this.cooldown > 0) { this.cooldown--; this.run = this.maybeRun = 0; return 'no'; }
+    const { sure, maybe } = LEVELS[this.sensitivity];
+    this.run = score > sure[1] ? this.run + 1 : 0;
+    this.maybeRun = maybe && score > maybe[1] ? this.maybeRun + 1 : 0;
+    const certain = score > sure[0] || this.run >= 2;
+    if (!certain) {
+      if (this.doubt > 0) { if (--this.doubt > 0) return 'no'; }
+      else {
+        if (maybe && (score > maybe[0] || this.maybeRun >= 2)) this.doubt = DOUBT;
+        return 'no';
+      }
+    }
+    this.run = this.maybeRun = this.doubt = 0;
     this.cooldown = 18;
-    return true;
+    return certain ? 'sure' : 'maybe';
   }
 
   private async process(frame: Int16Array) {

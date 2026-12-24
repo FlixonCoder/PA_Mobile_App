@@ -18,11 +18,14 @@ export interface Ears extends WakeNets {
 }
 
 export interface Hands {
-  ask(wav: Uint8Array, viaWake: boolean): Promise<Turn>;
+  /** `sure` is false when the phrase was only half heard, so the server checks the words. */
+  ask(wav: Uint8Array, viaWake: boolean, sure: boolean): Promise<Turn>;
   /** Resolves when speech ends. False if it could not be spoken. */
   say(text: string): Promise<boolean>;
   hush(): void;
   beep(): void;
+  /** The sleep word was heard. */
+  goodnight(): void;
   noteStart(seed: string): Promise<string>;
   notePiece(id: string, wav: Uint8Array): void;
   noteEnd(id: string): Promise<string>;
@@ -30,7 +33,7 @@ export interface Hands {
   changed(status: VoiceStatus): void;
 }
 
-const PREROLL = 20; // 1.6 s, so "Hey Jarvis, what's next?" needs no pause
+const PREROLL = 24; // 1.9 s, so "Hey Jarvis, what's next?" needs no pause
 const PIECE = 250; // 20 s of a note, then split at the next pause
 const PIECE_MAX = 525; // 42 s
 const MANUAL_MAX = 562; // 45 s
@@ -42,6 +45,8 @@ export class Engine {
   private clip: Int16Array[] = [];
   private ends = new Endpointer({ startWithin: 1, endAfter: 1, max: 1 });
   private viaWake = false;
+  /** Half heard: nothing shows and nothing sounds until the server confirms it was for us. */
+  private unsure = false;
   private note = '';
   private pieceVoiced = false;
   private manual: Int16Array[] | null = null;
@@ -54,16 +59,17 @@ export class Engine {
 
   constructor(private ears: Ears, private hands: Hands) { this.spotter = new WakeWord(ears); }
 
-  get talking() { return !['off', 'loading', 'armed'].includes(this.status.wake); }
+  get talking() { return !this.unsure && !['off', 'loading', 'armed'].includes(this.status.wake); }
   get needsMic() { return this.status.wake !== 'off' || this.manual !== null; }
 
   private set(patch: Partial<VoiceStatus>) {
     this.status = { ...this.status, ...patch };
-    this.hands.changed(this.status);
+    this.hands.changed(this.unsure ? { ...this.status, wake: 'armed', level: 0 } : this.status);
   }
 
   fail(error: string) {
     this.turn++;
+    this.unsure = false;
     this.manual = null;
     this.set({ wake: 'off', manual: false, level: 0, error });
   }
@@ -76,6 +82,7 @@ export class Engine {
 
   stop() {
     this.turn++;
+    this.unsure = false;
     if (this.note) void this.closeNote();
     this.hands.hush();
     this.clip = [];
@@ -84,7 +91,7 @@ export class Engine {
 
   /** Start a request or a spoken note now, with or without the wake phrase turned on. */
   talk(kind: 'talk' | 'note') {
-    if (this.manual || ['thinking', 'saving', 'note'].includes(this.status.wake)) return;
+    if (this.manual || (!this.unsure && ['thinking', 'saving', 'note'].includes(this.status.wake))) return;
     this.hands.hush();
     this.begin(kind, false);
     this.hands.beep();
@@ -109,6 +116,7 @@ export class Engine {
 
   startManual() {
     if (this.talking || this.manual) throw new Error('Finish talking to Jarvis first.');
+    if (this.unsure) { this.turn++; this.rest(); }
     this.manual = [];
     this.set({ manual: true, error: '' });
   }
@@ -131,11 +139,13 @@ export class Engine {
 
   private rest() {
     this.clip = [];
+    this.unsure = false;
     if (this.status.auto) this.arm(); else this.set({ wake: 'off', level: 0 });
   }
 
-  private begin(kind: 'talk' | 'note', viaWake: boolean, seed = '') {
+  private begin(kind: 'talk' | 'note', viaWake: boolean, seed = '', sure = true) {
     const turn = ++this.turn;
+    this.unsure = !sure;
     this.clip = viaWake ? this.recent.splice(0) : [];
     this.viaWake = viaWake;
     this.ears.resetSpeech();
@@ -148,7 +158,10 @@ export class Engine {
         if (this.turn === turn && this.status.wake === 'note') this.note = id; else this.hands.noteDrop(id);
       });
     } else {
-      this.ends = new Endpointer({ startWithin: 75, endAfter: 11, max: 500, skip: viaWake ? 3 : 0 });
+      // A doubtful call is checked within two seconds, and never records a long conversation.
+      this.ends = new Endpointer(sure
+        ? { startWithin: 75, endAfter: 11, max: 500, skip: viaWake ? 3 : 0 }
+        : { startWithin: 20, endAfter: 11, max: 250, skip: 3 });
       this.set({ wake: 'command', error: '', heard: '', answer: '' });
     }
   }
@@ -158,12 +171,14 @@ export class Engine {
     const wav = toWav(this.clip);
     this.clip = [];
     this.set({ wake: 'thinking', level: 0 });
-    const reply = await this.hands.ask(wav, this.viaWake);
+    const reply = await this.hands.ask(wav, this.viaWake, !this.unsure);
     if (turn !== this.turn || this.status.wake !== 'thinking') return;
     if (reply.expired) this.status.auto = false;
+    if (reply.sleep) { this.unsure = false; this.hands.goodnight(); this.rest(); return; }
+    if (!reply.say) { this.rest(); return; }
+    this.unsure = false;
     this.status.heard = reply.heard;
     if (reply.note !== undefined) await this.speak(reply.say, () => this.begin('note', false, reply.note));
-    else if (!reply.say) this.rest();
     else await this.speak(reply.say, () => { if (reply.listen) this.begin('talk', false); else this.rest(); });
   }
 
@@ -216,11 +231,21 @@ export class Engine {
       // Saying the phrase over an answer interrupts it, at a stricter level.
       this.spotter.sensitivity = wake === 'speaking' ? 0 : this.sensitivity;
       const heard = await this.spotter.feed(frame);
-      if (!heard || this.status.wake !== wake || this.manual) return;
-      this.begin('talk', true);
+      if (heard === 'no' || this.status.wake !== wake || this.manual) return;
+      this.begin('talk', true, '', heard === 'sure');
+      if (heard === 'maybe') return;
       this.hands.hush();
       this.hands.beep();
       return;
+    }
+    if (this.unsure) {
+      // With no beep, people call again. A clear second call takes over from the doubtful one.
+      this.recent.push(frame);
+      if (this.recent.length > PREROLL) this.recent.shift();
+      const turn = this.turn;
+      const again = await this.spotter.feed(frame) === 'sure';
+      if (turn !== this.turn || !this.unsure) return;
+      if (again) { this.begin('talk', true); this.hands.beep(); return; }
     }
     if (wake !== 'command' && wake !== 'note') return;
     const turn = this.turn;

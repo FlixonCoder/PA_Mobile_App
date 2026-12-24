@@ -300,6 +300,7 @@ class LogFoodArgs(BaseModel):
     items: list[FoodItemArgs] = Field(min_length=1, max_length=15)
     meal: Literal["breakfast", "lunch", "snack", "dinner"] | None = None
     logged_at: str | None = None
+    again: bool = False
 
 
 class LogHealthArgs(BaseModel):
@@ -313,8 +314,20 @@ class HealthSummaryArgs(BaseModel):
     days: int = Field(default=1, ge=1, le=30)
 
 
-class HealthLogIdArgs(BaseModel):
+class DeleteHealthLogArgs(BaseModel):
+    log_id: str | None = None
+    meal: Literal["breakfast", "lunch", "snack", "dinner"] | None = None
+    log_ids: list[str] | None = Field(default=None, max_length=40)
+
+
+class UpdateHealthLogArgs(BaseModel):
     log_id: str = Field(min_length=1)
+    quantity: float | None = Field(default=None, gt=0, le=3000)
+    unit: str | None = Field(default=None, max_length=40)
+    kcal: float | None = Field(default=None, ge=0, le=5000)
+    amount: float | None = Field(default=None, gt=0, le=150000)
+    meal: Literal["breakfast", "lunch", "snack", "dinner"] | None = None
+    logged_at: str | None = None
 
 
 class SaveNoteArgs(BaseModel):
@@ -390,7 +403,8 @@ TOOL_ARG_MODELS: dict[str, type[BaseModel]] = {
     "log_food": LogFoodArgs,
     "log_health": LogHealthArgs,
     "get_health_summary": HealthSummaryArgs,
-    "delete_health_log": HealthLogIdArgs,
+    "update_health_log": UpdateHealthLogArgs,
+    "delete_health_log": DeleteHealthLogArgs,
     "save_note": SaveNoteArgs,
     "list_notes": ListNotesArgs,
     "get_app_usage": EmptyArgs,
@@ -444,6 +458,7 @@ WRITE_TOOLS = frozenset(
         "delete_many",
         "log_food",
         "log_health",
+        "update_health_log",
         "delete_health_log",
         "save_note",
         "update_note",
@@ -491,14 +506,20 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "undo_last_change": "Undo your most recent change.",
     "log_food": (
         "Log what the user ate. Use Indian dish names and units (roti, katori, plate, glass, g). "
-        "Give your kcal and macro estimate for the whole amount of each item."
+        "Give your kcal and macro estimate for the whole amount of each item. Pass only what is "
+        "new: never repeat items already in LIVE STATE. again=true if they ate it a second time."
     ),
     "log_health": (
         "Log water (ml; a glass is 250), exercise (minutes, with title), weight (kg), "
         "sleep (minutes), or steps."
     ),
     "get_health_summary": "Food, water, exercise, sleep and weight totals against daily targets.",
-    "delete_health_log": "Delete one wrong health entry by log_id from get_health_summary.",
+    "update_health_log": (
+        "Correct a health entry: its amount, unit, kcal, meal, or time. log_id is in LIVE STATE."
+    ),
+    "delete_health_log": (
+        "Delete health entries: one by log_id, or everything in one of today's meals by meal."
+    ),
     "save_note": "Save an idea or note. Pass everything the user said about it, not a summary.",
     "list_notes": "Find saved notes and ideas, newest first.",
     "get_app_usage": "Screen time per app for recent days: phone, and computer under desktop.",
@@ -611,6 +632,7 @@ INFO_TOOLS = frozenset(
         "log_food",
         "log_health",
         "get_health_summary",
+        "update_health_log",
         "delete_health_log",
         "save_note",
         "list_notes",
@@ -652,7 +674,10 @@ TOOL_GROUPS: dict[str, frozenset[str]] = {
         {"list_projects", "get_project", "create_project", "update_project", "delete_project",
          "append_to_project", "update_project_block", "delete_project_block"}
     ),
-    "health": frozenset({"log_food", "log_health", "get_health_summary", "delete_health_log"}),
+    "health": frozenset(
+        {"log_food", "log_health", "get_health_summary", "update_health_log",
+         "delete_health_log"}
+    ),
     "focus": frozenset({"get_app_usage", "start_focus", "stop_focus", "set_app_limit"}),
     "notes": frozenset({"save_note", "list_notes", "update_note", "delete_note"}),
     "mail": frozenset({"get_email_digest", "read_email"}),

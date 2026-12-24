@@ -13,7 +13,8 @@ internal interface WakeNets {
 }
 
 /**
- * "Hey Jarvis" detector. Feed 80 ms frames; true means the phrase was just heard.
+ * "Hey Jarvis" detector. Feed 80 ms frames; SURE means the phrase was just heard. MAYBE means it was
+ * half heard, so the words are checked before Jarvis makes any sound.
  * Tuned on synthetic Indian and other accents, quiet, reverberant and noisy audio: one clear
  * frame, or two moderate frames in a row. Models sleep through silence to save battery.
  */
@@ -25,6 +26,8 @@ internal class WakeWord(private val nets: WakeNets) {
     private var floor = 60f
     private var quiet = 0
     private var run = 0
+    private var maybeRun = 0
+    private var doubt = 0
     private var cooldown = 0
     var sensitivity = 1 // 0 strict, 1 normal, 2 keen
     var lastScore = 0f
@@ -37,10 +40,14 @@ internal class WakeWord(private val nets: WakeNets) {
         parked.clear()
         quiet = 0
         run = 0
+        maybeRun = 0
+        doubt = 0
         cooldown = 0
     }
 
-    fun feed(frame: ShortArray): Boolean {
+    enum class Heard { NO, MAYBE, SURE }
+
+    fun feed(frame: ShortArray): Heard {
         require(frame.size == FRAME)
         var total = 0L
         for (s in frame) total += abs(s.toInt())
@@ -51,22 +58,34 @@ internal class WakeWord(private val nets: WakeNets) {
         if (quiet > SLEEP_AFTER) {
             parked.addLast(frame.copyOf())
             if (parked.size > PARKED) parked.removeFirst()
-            return false
+            return Heard.NO
         }
-        var heard = false
-        while (parked.isNotEmpty()) heard = decide(process(parked.removeFirst())) || heard
-        return decide(process(frame)) || heard
+        var heard = Heard.NO
+        while (parked.isNotEmpty()) heard = maxOf(heard, decide(process(parked.removeFirst())))
+        return maxOf(heard, decide(process(frame)))
     }
 
-    private fun decide(score: Float): Boolean {
+    private fun decide(score: Float): Heard {
         lastScore = score
-        if (cooldown > 0) { cooldown--; run = 0; return false }
-        val (high, low) = when (sensitivity) { 0 -> .75f to .5f; 2 -> .35f to .15f; else -> .5f to .25f }
+        if (cooldown > 0) { cooldown--; run = 0; maybeRun = 0; return Heard.NO }
+        val (high, low) = if (sensitivity == 0) .75f to .5f else .5f to .25f
+        // Impossible scores on Strict, so it never guesses.
+        val (maybeHigh, maybeLow) = when (sensitivity) { 0 -> 2f to 2f; 2 -> .2f to .08f; else -> .35f to .15f }
         run = if (score > low) run + 1 else 0
-        if (score <= high && run < 2) return false
+        maybeRun = if (score > maybeLow) maybeRun + 1 else 0
+        val certain = score > high || run >= 2
+        if (!certain) {
+            if (doubt == 0) {
+                if (score > maybeHigh || maybeRun >= 2) doubt = DOUBT
+                return Heard.NO
+            }
+            if (--doubt > 0) return Heard.NO
+        }
         run = 0
+        maybeRun = 0
+        doubt = 0
         cooldown = 18
-        return true
+        return if (certain) Heard.SURE else Heard.MAYBE
     }
 
     private fun process(frame: ShortArray): Float {
@@ -95,6 +114,7 @@ internal class WakeWord(private val nets: WakeNets) {
         const val EMB_ROWS = 16
         const val EMB_SIZE = 96
         private const val SLEEP_AFTER = 25 // 2 s
+        private const val DOUBT = 6 // Half a second for a MAYBE to become SURE as the phrase ends.
         private const val PARKED = 15 // 1.2 s, longer than the phrase
     }
 }

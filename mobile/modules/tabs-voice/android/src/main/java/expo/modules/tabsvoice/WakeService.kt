@@ -50,7 +50,7 @@ class WakeService : Service() {
 
     private val refresh = object : Runnable {
         override fun run() {
-            val state = VoiceEngine.wake
+            val state = VoiceEngine.shown
             if (state == "off" || !notifications.areNotificationsEnabled()) { stopSelf(); return }
             if (displayed != state) {
                 displayed = state

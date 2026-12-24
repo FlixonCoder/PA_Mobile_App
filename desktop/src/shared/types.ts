@@ -21,7 +21,7 @@ export interface ServerReply {
 }
 
 /** What the voice window should do once the background process has handled a reply. */
-export interface Turn { say: string; listen: boolean; note?: string; expired?: boolean; heard: string }
+export interface Turn { say: string; listen: boolean; note?: string; expired?: boolean; sleep?: boolean; heard: string }
 
 export interface Reminder { id: string; type: 'task' | 'event' | 'nudge'; target: string; at: number; title: string }
 export interface MailAlert { id: string; title: string; body: string }

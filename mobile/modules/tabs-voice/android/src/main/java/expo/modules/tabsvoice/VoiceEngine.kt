@@ -29,7 +29,7 @@ internal object VoiceEngine {
     private const val RATE = 16000
     private const val FRAME = WakeWord.FRAME // 80 ms
     private const val MANUAL_LIMIT = RATE * 45
-    private const val PREROLL = 20 // 1.6 s, so "Hey Jarvis, what's next?" needs no pause
+    private const val PREROLL = 24 // 1.9 s, so "Hey Jarvis, what's next?" needs no pause
     private const val PIECE = 250 // 20 s of a note, then split at the next pause
     private const val PIECE_MAX = 525 // 42 s
     private const val NOTE_MAX = 7500 // 10 min
@@ -43,6 +43,10 @@ internal object VoiceEngine {
     private var clip = ByteArrayOutputStream()
     private var ends = Endpointer(1, 1, 1)
     private var viaWake = false
+    /** Half heard: nothing shows and nothing sounds until the server confirms it was for us. */
+    @Volatile private var unsure = false
+    private var turn = 0 // So a late answer to an abandoned request is ignored.
+    private var goodnight = false
     private var note: NoteTaker? = null
     private var pieceFrames = 0
     private var pieceVoiced = false
@@ -56,6 +60,8 @@ internal object VoiceEngine {
         private set
     @Volatile var wake = "off"
         private set
+    /** What to show. A doubtful call stays invisible. */
+    val shown get() = if (unsure) "armed" else wake
     @Volatile var muted = false
     @Volatile var sensitivity = 1
     @Volatile var level = 0
@@ -63,7 +69,8 @@ internal object VoiceEngine {
 
     @Synchronized fun status(): Map<String, Any> {
         val state = mapOf(
-            "wake" to wake, "error" to error, "level" to level, "manual" to manual,
+            "wake" to shown, "error" to error,
+            "level" to if (unsure) 0 else level, "manual" to manual,
             "auto" to listening, "heard" to heard, "answer" to answer,
         )
         error = ""
@@ -83,7 +90,7 @@ internal object VoiceEngine {
             wake = "loading"
         } else if (wake == "loading") {
             if (mode != "wake") once = mode
-        } else if (mode != "wake" && wake in listOf("armed", "speaking", "command")) {
+        } else if (mode != "wake" && (unsure || wake in listOf("armed", "speaking", "command"))) {
             TabsSpeaker.stop(true)
             begin(context, mode, false)
         }
@@ -92,6 +99,7 @@ internal object VoiceEngine {
 
     @Synchronized fun disable(all: Boolean = false) {
         wake = "off"
+        unsure = false
         listening = false
         once = null
         session?.cancel()
@@ -129,6 +137,7 @@ internal object VoiceEngine {
     }
 
     @Synchronized fun start(context: Context) {
+        if (unsure) rest()
         check(!manual && wake in listOf("off", "armed")) { "Finish talking to Jarvis first." }
         error = ""
         clear()
@@ -165,8 +174,12 @@ internal object VoiceEngine {
 
     // ---- State changes. Call these only while holding the lock.
 
-    private fun begin(context: Context, kind: String, fromWake: Boolean, followUp: Boolean = false) {
+    private fun begin(
+        context: Context, kind: String, fromWake: Boolean, followUp: Boolean = false, sure: Boolean = true,
+    ) {
         clear()
+        turn++
+        unsure = !sure
         viaWake = fromWake
         if (kind == "note") {
             if (note == null) note = NoteTaker(context, session ?: return, "")
@@ -175,16 +188,18 @@ internal object VoiceEngine {
             ends = Endpointer(startWithin = 125, endAfter = 45, maxFrames = NOTE_MAX) // 10 s, 3.6 s
             wake = "note"
         } else {
-            ends = if (followUp) Endpointer(startWithin = 75, endAfter = 11, maxFrames = 500)
+            ends = if (!sure) Endpointer(startWithin = 20, endAfter = 11, maxFrames = 250, skip = 3)
+                else if (followUp) Endpointer(startWithin = 75, endAfter = 11, maxFrames = 500)
                 else Endpointer(startWithin = 75, endAfter = 11, maxFrames = 500, skip = if (fromWake) 3 else 0)
             wake = "command"
         }
-        duck(context, true)
+        if (sure) duck(context, true)
     }
 
     /** Back to waiting for the wake phrase, or off if it was a single tap-to-talk. */
     private fun rest() {
         clear()
+        unsure = false
         if (wake == "off") return
         wake = if (listening) "armed" else "off"
         suppressUntil = elapsedRealtime() + 300
@@ -203,12 +218,13 @@ internal object VoiceEngine {
         val live = session ?: return rest()
         val data = wav(clip.toByteArray())
         val state = deviceState(context)
+        val asked = turn
         clear()
         wake = "thinking"
         network.execute {
             val reply = live.post("/v1/chat/hands-free", "audio/wav", data, state)
             synchronized(this) {
-                if (session !== live || wake != "thinking") return@synchronized
+                if (session !== live || wake != "thinking" || turn != asked) return@synchronized
                 handle(context, reply)
             }
         }
@@ -216,6 +232,9 @@ internal object VoiceEngine {
 
     private fun handle(context: Context, reply: Session.Reply) {
         val json = reply.json
+        // Nobody may have called, so a problem isn't worth saying aloud.
+        if (unsure && (reply.code != 200 || json.optString("answer").isBlank())) return rest()
+        unsure = false
         heard = json.optString("heard")
         when (reply.code) {
             200 -> {
@@ -228,7 +247,10 @@ internal object VoiceEngine {
                 if (json.optString("mode") == "note") {
                     note = NoteTaker(context, session ?: return rest(), json.optString("text"))
                     say(context, text, true, "note")
-                } else if (text.isBlank()) rest()
+                } else if (text.isBlank()) {
+                    goodnight = json.optBoolean("sleep")
+                    rest()
+                }
                 else say(context, text, json.optBoolean("listen"))
             }
             401 -> {
@@ -247,10 +269,10 @@ internal object VoiceEngine {
         answer = text
         hushed = false
         wake = "speaking"
-        val turn = session
+        val live = session
         TabsSpeaker.speak(context, text, true) { ok ->
             synchronized(this) {
-                if (session !== turn || wake != "speaking") return@synchronized
+                if (session !== live || wake != "speaking") return@synchronized
                 if (!ok && !hushed) error = "Speech stopped. Check the speech engine in Android settings."
                 if (listen) begin(context, next, false, followUp = true) else rest()
             }
@@ -260,6 +282,7 @@ internal object VoiceEngine {
     private fun deviceState(context: Context): String {
         val locked = context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
         val json = JSONObject().put("locked", locked).put("wake", viaWake)
+            .put("sure", !unsure)
         if (!locked) {
             runCatching { UsageReader.today(context) }.getOrNull()?.let { day ->
                 json.put("screen_min", day.screenMin).put("pickups", day.pickups)
@@ -370,7 +393,12 @@ internal object VoiceEngine {
                     if (state == "command" || state == "note") nets?.resetSpeech()
                     if (state == "command" && previous != "armed") tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 70)
                     if (state == "armed" || state == "speaking") detector?.reset()
-                    if (state == "armed") synchronized(this) { duck(context, false) }
+                    if (state == "armed") synchronized(this) {
+                        duck(context, false)
+                        // The sleep word was heard.
+                        if (goodnight) tone?.startTone(ToneGenerator.TONE_PROP_NACK, 120)
+                        goodnight = false
+                    }
                     recent.clear()
                     previous = state
                 }
@@ -378,6 +406,23 @@ internal object VoiceEngine {
                 var total = 0L
                 for (s in frame) { total += abs(s.toInt()); pcm.putShort(s) }
                 val energy = (total / FRAME).toInt()
+                if (unsure && (state == "command" || state == "thinking")) {
+                    // With no beep, people call again. A clear second call takes over.
+                    recent.addLast(pcm.array().copyOf())
+                    if (recent.size > PREROLL) recent.removeFirst()
+                    if (detector?.feed(frame) == WakeWord.Heard.SURE) {
+                        val took = synchronized(this) {
+                            if (!unsure || wake != state) return@synchronized false
+                            begin(context, "command", true)
+                            recent.forEach { clip.write(it) }
+                            nets?.resetSpeech()
+                            previous = "command"
+                            true
+                        }
+                        if (took) tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 70)
+                        continue
+                    }
+                }
                 when (state) {
                     "manual" -> synchronized(this) {
                         if (manual && clip.size() < MANUAL_LIMIT * 2) {
@@ -392,17 +437,19 @@ internal object VoiceEngine {
                         val spotter = detector ?: continue
                         // Saying the phrase over the answer interrupts it, at a stricter level.
                         spotter.sensitivity = if (state == "speaking") 0 else sensitivity
-                        if (!spotter.feed(frame)) continue
+                        val call = spotter.feed(frame)
+                        if (call == WakeWord.Heard.NO) continue
+                        val sure = call == WakeWord.Heard.SURE
                         synchronized(this) {
                             if (wake != state || manual || muted) return@synchronized
                             val before = recent.toList()
-                            begin(context, "command", true)
+                            begin(context, "command", true, sure = sure)
                             before.forEach { clip.write(it) }
                             if (state == "speaking") TabsSpeaker.stop(true)
                             nets?.resetSpeech()
                             previous = "command"
                         }
-                        tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 70)
+                        if (sure) tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 70)
                     }
                     "command", "note" -> {
                         val speech = nets?.speech(frame) ?: 0f

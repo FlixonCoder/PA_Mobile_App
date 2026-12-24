@@ -25,8 +25,8 @@ const loadModels = () => loading ??= loadNets(ort, async name => new Uint8Array(
 
 let sent: VoiceStatus | null = null;
 const engine = new Engine(ears, {
-  ask: (wav, viaWake) => desk.call<Turn>('ask', wav, viaWake).catch(() => ({ say: 'Something went wrong on my side. Please try again.', listen: false, heard: '' })),
-  say, hush, beep,
+  ask: (wav, viaWake, sure) => desk.call<Turn>('ask', wav, viaWake, sure).catch(() => ({ say: sure ? 'Something went wrong on my side. Please try again.' : '', listen: false, heard: '' })),
+  say, hush, beep: () => beep(660, 880), goodnight: () => beep(660, 440),
   noteStart: seed => desk.call('noteStart', seed), notePiece: (id, wav) => { void desk.call('notePiece', id, wav); },
   noteEnd: id => desk.call('noteEnd', id), noteDrop: id => { void desk.call('noteDrop', id); },
   changed: status => {
@@ -81,11 +81,12 @@ async function microphone(reopen = false) {
 navigator.mediaDevices.addEventListener('devicechange', () => { if (mic) void microphone(true); });
 
 let speaker: AudioContext | null = null;
-function beep() {
+/** Two quick notes: rising when Jarvis starts listening, falling when it goes back to sleep. */
+function beep(first: number, second: number) {
   speaker ??= new AudioContext();
   const tone = speaker.createOscillator(), volume = speaker.createGain(), t = speaker.currentTime;
-  tone.frequency.setValueAtTime(660, t);
-  tone.frequency.setValueAtTime(880, t + 0.06);
+  tone.frequency.setValueAtTime(first, t);
+  tone.frequency.setValueAtTime(second, t + 0.06);
   volume.gain.setValueAtTime(0.0001, t);
   volume.gain.exponentialRampToValueAtTime(0.09, t + 0.015);
   volume.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
@@ -115,7 +116,7 @@ const ops: Record<string, (arg: never) => unknown> = {
   /** Windows was locked. Keep an idea being dictated, but don't answer aloud to an empty room. */
   lock: () => {
     if (engine.status.wake === 'note') engine.finishTurn();
-    else if (['thinking', 'speaking'].includes(engine.status.wake)) engine.cancelTurn();
+    else if (engine.talking && ['thinking', 'speaking'].includes(engine.status.wake)) engine.cancelTurn();
     else if (!engine.talking) hush();
   },
   manualStart: () => engine.startManual(), manualFinish: (cancel: boolean) => wav(engine.takeManual(cancel)),

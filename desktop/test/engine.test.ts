@@ -8,23 +8,23 @@ const settle = () => new Promise(r => setTimeout(r, 0));
 
 function setup(reply: Partial<Turn> = {}) {
   const log: string[] = [], pieces: Uint8Array[] = [];
-  let wake = false, lastStatus: VoiceStatus | undefined, endSpeech: ((ok: boolean) => void) | null = null;
+  let wake: boolean | number = false, lastStatus: VoiceStatus | undefined, endSpeech: ((ok: boolean) => void) | null = null;
   const state = { autoSpeak: true };
   const ears: Ears = {
-    mel: async () => new Float32Array(8 * 32), embed: async () => new Float32Array(96), score: async () => (wake ? 1 : 0),
+    mel: async () => new Float32Array(8 * 32), embed: async () => new Float32Array(96), score: async () => Number(wake),
     speech: async (f: Int16Array) => (f === LOUD ? 0.95 : 0.01), resetSpeech: () => {},
   } as unknown as Ears;
   const hands: Hands = {
-    ask: async (wav, viaWake) => { log.push(`ask ${viaWake ? 'wake' : 'button'} ${wav.length > 44}`); return { say: 'Done.', listen: false, heard: 'x', ...reply }; },
+    ask: async (wav, viaWake, sure) => { log.push(`ask ${viaWake ? 'wake' : 'button'} ${wav.length > 44}${sure ? '' : ' unsure'}`); return { say: 'Done.', listen: false, heard: 'x', ...reply }; },
     say: text => { log.push('say ' + text); return state.autoSpeak ? Promise.resolve(true) : new Promise(r => { endSpeech = r; }); },
-    hush: () => { endSpeech?.(true); endSpeech = null; }, beep: () => log.push('beep'),
+    hush: () => { endSpeech?.(true); endSpeech = null; }, beep: () => log.push('beep'), goodnight: () => log.push('goodnight'),
     noteStart: async seed => { log.push('note ' + seed); return '7'; }, notePiece: (_id, wav) => { pieces.push(wav); },
     noteEnd: async () => { log.push('end'); return 'Saved.'; }, noteDrop: id => { log.push('drop ' + id); },
     changed: s => { lastStatus = s; },
   };
   const engine = new Engine(ears, hands);
   const feed = async (f: Int16Array, n: number) => { for (let i = 0; i < n; i++) await engine.feed(f); await settle(); };
-  return { engine, log, pieces, feed, state, status: () => lastStatus!, setWake: (on: boolean) => { wake = on; } };
+  return { engine, log, pieces, feed, state, status: () => lastStatus!, setWake: (on: boolean | number) => { wake = on; } };
 }
 
 describe('conversation', () => {
@@ -57,6 +57,65 @@ describe('conversation', () => {
     t.engine.muted = true;
     t.setWake(true);
     await t.feed(LOUD, 60);
+    expect(t.engine.status.wake).toBe('armed');
+  });
+
+  it('stays silent and unseen for a half-heard call that turns out not to be one', async () => {
+    const t = setup({ say: '' });
+    t.engine.listen();
+    t.setWake(0.2); // Enough for "maybe" on Normal, not for "sure".
+    await t.feed(LOUD, 12);
+    t.setWake(0);
+    expect(t.engine.status.wake).toBe('command');
+    expect(t.status().wake).toBe('armed');
+    expect(t.engine.talking).toBe(false);
+    await t.feed(LOUD, 10);
+    await t.feed(QUIET, 14);
+    expect(t.log).toEqual(['ask wake true unsure']);
+    expect(t.engine.status.wake).toBe('armed');
+  });
+
+  it('answers a half-heard call that was real', async () => {
+    const t = setup({ say: 'Yes?' });
+    t.engine.listen();
+    t.setWake(0.2);
+    await t.feed(LOUD, 12);
+    t.setWake(0);
+    await t.feed(QUIET, 25);
+    expect(t.log).toContain('say Yes?');
+  });
+
+  it('lets a clear second call take over from a doubtful one', async () => {
+    const t = setup();
+    t.engine.listen();
+    t.setWake(0.2);
+    await t.feed(LOUD, 12);
+    t.setWake(0);
+    await t.feed(LOUD, 18);
+    t.setWake(1);
+    await t.feed(LOUD, 2);
+    expect(t.log).toEqual(['beep']);
+    expect(t.status().wake).toBe('command');
+  });
+
+  it('is certain, not doubtful, when the score climbs past the mark', async () => {
+    const t = setup();
+    t.engine.listen();
+    t.setWake(0.2);
+    await t.feed(LOUD, 8);
+    expect(t.log).toEqual([]);
+    t.setWake(0.9);
+    await t.feed(LOUD, 1);
+    expect(t.log).toEqual(['beep']);
+  });
+
+  it('goes to sleep at once on the sleep word', async () => {
+    const t = setup({ say: '', sleep: true });
+    t.engine.listen();
+    t.engine.talk('talk');
+    await t.feed(LOUD, 10);
+    await t.feed(QUIET, 12);
+    expect(t.log).toEqual(['beep', 'ask button true', 'goodnight']);
     expect(t.engine.status.wake).toBe('armed');
   });
 

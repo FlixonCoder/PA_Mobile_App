@@ -152,5 +152,7 @@
 {"name": "biscuit", "aliases": ["biscuits", "marie biscuit"], "serving": "biscuit", "grams": 7.0, "kcal": 32.0, "protein_g": 0.5, "carbs_g": 5.3, "fat_g": 1.0, "fibre_g": 0.2},
 {"name": "chips", "aliases": ["potato chips", "lays"], "serving": "small pack", "grams": 30.0, "kcal": 160.0, "protein_g": 2.0, "carbs_g": 16.0, "fat_g": 10.0, "fibre_g": 1.2},
 {"name": "salad", "aliases": ["green salad"], "serving": "bowl", "grams": 150.0, "kcal": 40.0, "protein_g": 2.0, "carbs_g": 8.0, "fat_g": 0.4, "fibre_g": 3.0},
-{"name": "veg thali", "aliases": ["thali", "meals", "south indian meals"], "serving": "thali", "grams": 550.0, "kcal": 720.0, "protein_g": 21.0, "carbs_g": 112.0, "fat_g": 21.0, "fibre_g": 15.0}
+{"name": "veg thali", "aliases": ["thali", "meals", "south indian meals"], "serving": "thali", "grams": 550.0, "kcal": 720.0, "protein_g": 21.0, "carbs_g": 112.0, "fat_g": 21.0, "fibre_g": 15.0},
+{"name": "gravy", "aliases": ["curry gravy", "masala gravy", "sabzi gravy"], "serving": "katori", "grams": 150.0, "kcal": 150.0, "protein_g": 2.5, "carbs_g": 9.0, "fat_g": 11.5, "fibre_g": 2.0},
+{"name": "kara boondi", "aliases": ["karabundi", "kara bundi", "khara boondi", "kara boondhi", "karaboondi", "boondi"], "serving": "katori", "grams": 40.0, "kcal": 220.0, "protein_g": 5.0, "carbs_g": 18.0, "fat_g": 14.0, "fibre_g": 2.0}
 ]

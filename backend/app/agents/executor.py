@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from app.agents.agenda import calendar_window
 from app.agents.calendar_math import detect_event_conflicts, find_free_slots
 from app.agents.live import tidy
-from app.agents.refs import KIND_OF, resolve, rows_of, short
+from app.agents.refs import KIND_OF, match, resolve, rows_of, short
 from app.agents.tools import (
     DEVICE_TOOLS,
     SINGLE_DELETE_TOOLS,
@@ -27,6 +27,14 @@ from app.agents.tools import (
     get_openai_tools,
     is_write_tool,
     select_tool_names,
+)
+from app.agents.truth import (
+    FAILED_NOTE,
+    LOOKUPS,
+    hides_failure,
+    lookup_failed,
+    only_asking,
+    unknown_kcal,
 )
 from app.agents.when import clean_input, date_problem, is_day_only, now_in, say_day, to_local
 from app.db.client import SupabaseRestClient
@@ -42,7 +50,13 @@ from app.db.repos.actions import (
 )
 from app.db.repos.chat import get_message_cards, set_message_cards
 from app.db.repos.gmail import get_gmail_account, list_email_digests
-from app.db.repos.health import delete_health_log, insert_health_log, list_usage_days
+from app.db.repos.health import (
+    delete_health_log,
+    get_health_log,
+    insert_health_log,
+    list_usage_days,
+    update_health_log,
+)
 from app.db.repos.memory import delete_fact, list_active_facts, update_fact
 from app.db.repos.news import (
     create_news_source,
@@ -73,7 +87,16 @@ from app.db.repos.planner import (
 )
 from app.db.repos.scheduler import get_user_profile, update_user_profile
 from app.errors import APIError
-from app.health.service import health_summary, log_food_items, log_metric
+from app.health.foods import find_food, resolve_food
+from app.health.service import (
+    MEALS,
+    day_logs,
+    food_lines,
+    health_summary,
+    log_food_items,
+    log_metric,
+    meal_for_hour,
+)
 from app.llm.budget import TokenEstimator
 from app.llm.client import GroqClient, MissingToolError
 from app.llm.registry import TierName
@@ -127,6 +150,54 @@ YES = re.compile(
     r"^(?:yes|yeah|yep|yup|sure|ok(?:ay)?|confirm(?:ed)?|do it|go ahead|please do|correct)\b", re.I
 )
 NO = re.compile(r"^(?:no|nope|don'?t|do not|cancel|leave (?:it|them)|keep (?:it|them))\b", re.I)
+
+
+_NO_ENERGY = re.compile(r"\b(?:water|salt|ice|black (?:tea|coffee)|green tea|diet|zero)\b", re.I)
+MAIL_WORDS = re.compile(r"\b(?:e-?mails?|mails?|inbox|gmail)\b", re.I)
+NEWS_WORDS = re.compile(r"\b(?:news|headlines?|articles?)\b", re.I)
+
+
+def _food_key(name: Any) -> str:
+    """The same food under another name, such as "rice" and "steamed rice", has one key."""
+    known = find_food(str(name or ""))
+    return str(known["name"]) if known else " ".join(str(name or "").casefold().split())
+
+
+def _name_log(row: dict[str, Any]) -> str:
+    if row.get("kind") == "food":
+        return f"{row.get('title')}, {round(float(row.get('kcal') or 0))} kcal"
+    unit = {"water": "ml", "exercise": "min", "weight": "kg", "sleep": "min", "steps": "steps"}
+    amount = f"{float(row.get('amount') or 0):g} {unit.get(str(row.get('kind')), '')}".strip()
+    return f"{row.get('title') or row.get('kind')}, {amount}"
+
+
+def _new_amount(before: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    """Nutrition for a corrected amount: the table for known foods, otherwise the new estimate."""
+    if new["kcal"] is not None and new["quantity"] is None:
+        return {"kcal": new["kcal"], "estimated": True}
+    if new["quantity"] is None:
+        return {}
+    title = str(before.get("title"))
+    if not find_food(title) and not new["kcal"]:
+        raise APIError(422, "NO_KCAL", f"Give the new kcal for {title} too.")
+    row = resolve_food(
+        {"name": title, "quantity": new["quantity"], "unit": new["unit"], "kcal": new["kcal"]}
+    )
+    if row["estimated"]:
+        return {"quantity": row["quantity"], "kcal": row["kcal"]}
+    return {k: v for k, v in row.items() if k != "title"}
+
+
+def _food_answer(day: dict[str, Any]) -> str:
+    lines = food_lines(day)
+    if not lines:
+        return "You haven't logged any food today."
+    total, left = day["today"]["kcal"], day["left_today"]["kcal"]
+    return f"You've logged {total} kcal today, with {left} left. " + ". ".join(lines) + "."
+
+
+def _as_text(message: dict[str, Any]) -> str:
+    return str(message.get("content") or "")
 
 
 def _did_something(cards: list[dict[str, Any]]) -> bool:
@@ -306,7 +377,10 @@ def _summarize_write(tool: str, args: dict[str, Any]) -> str:
         amount = f"{float(args.get('amount') or 0):g} {unit.get(str(args.get('kind')), '')}"
         return f"Log {args.get('title') or args.get('kind')}: {amount}".strip()
     if tool == "delete_health_log":
-        return "Remove a health entry"
+        what = args.get("meal") or "health entry"
+        return f"Delete today's {what}" if args.get("meal") else f"Delete a {what}"
+    if tool == "update_health_log":
+        return "Correct a health entry"
     if tool == "save_note":
         return f"Save note: {str(args.get('text'))[:60]}"
     if tool in ("update_note", "delete_note"):
@@ -344,6 +418,14 @@ class ToolExecutor:
                 titles = [str(r["title"]) for r in rows if r]
                 more = len(args["ids"]) - len(titles)
                 return f"{summary}: {', '.join(titles)}" + (f" and {more} more" if more else "")
+            if tool in ("delete_health_log", "update_health_log"):
+                ids = args.get("log_ids") or [args.get("log_id")]
+                logs = [await get_health_log(user_id, self._db, str(i)) for i in ids[:6]]
+                named = ", ".join(_name_log(r) for r in logs if r)
+                rest = f" and {len(ids) - 6} more" if len(ids) > 6 else ""
+                verb = "Delete" if tool == "delete_health_log" else "Correct"
+                meal = f"{args['meal']}: " if args.get("meal") and verb == "Delete" else ""
+                return f"{verb} {meal}{named}{rest}" if named else summary
             row = None
             if args.get("task_id"):
                 row = await get_task(user_id, self._db, str(args["task_id"]))
@@ -584,6 +666,13 @@ class ToolExecutor:
     ) -> dict[str, Any]:
         """Exact IDs and exact local times. Raises APIError with a reason the model can act on."""
         out = dict(args)
+        if tool in ("log_food", "log_health") and said and only_asking(said):
+            raise APIError(
+                409,
+                "NOTHING_NEW",
+                "The user asked a question and didn't report anything new, so nothing was logged. "
+                "Answer from LIVE STATE.",
+            )
         for key, kind in KIND_OF.items():
             if not out.get(key):
                 continue
@@ -636,12 +725,97 @@ class ToolExecutor:
                     raise APIError(
                         422, "INVALID_TIME", "The end is before the start. Fix the times."
                     )
+        if tool == "log_food":
+            await self._check_food(user_id, out, tz, said, private=private)
+        elif tool in ("delete_health_log", "update_health_log"):
+            await self._find_logs(user_id, tool, out, tz)
         anchor = next((out[k] for k in _DATED.get(tool, ()) if out.get(k)), None)
         if said and anchor:
             problem = date_problem(said, datetime.fromisoformat(anchor).astimezone(tz), now_in(tz))
             if problem:
                 raise APIError(422, "WRONG_DATE", problem)
         return out
+
+    async def _check_food(
+        self, user_id: UUID, args: dict[str, Any], tz: tzinfo, said: str, *, private: bool
+    ) -> None:
+        """Right meal, no blank calories, and nothing that is already in the log."""
+        named = {m for m in MEALS if re.search(rf"\b{m}", said, re.I)}
+        if len(named) == 1:
+            args["meal"] = named.pop()
+        blank = [
+            i["name"]
+            for i in args["items"]
+            if not find_food(i["name"])
+            and not (i.get("kcal") or i.get("protein_g") or i.get("carbs_g") or i.get("fat_g"))
+            and not _NO_ENERGY.search(i["name"])
+        ]
+        if blank:
+            raise APIError(
+                422, "NO_KCAL", f"Give your kcal estimate for {', '.join(blank)} and try again."
+            )
+        if args.get("again") or private:
+            return  # A locked phone must not learn what is already logged.
+        moment = (
+            datetime.fromisoformat(args["logged_at"]).astimezone(tz)
+            if args.get("logged_at")
+            else now_in(tz)
+        )
+        meal = args.get("meal") or meal_for_hour(moment.hour)
+        have = {
+            _food_key(r.get("title"))
+            for r in await day_logs(user_id, self._db, moment)
+            if r.get("kind") == "food" and r.get("meal") == meal
+        }
+        fresh = [i for i in args["items"] if _food_key(i["name"]) not in have]
+        if not fresh:
+            raise APIError(
+                409,
+                "ALREADY_LOGGED",
+                f"All of that is already in {meal}. To correct an amount use update_health_log. "
+                "If they ate it a second time, call log_food with again=true.",
+            )
+        args["items"] = fresh
+
+    async def _find_logs(
+        self, user_id: UUID, tool: str, args: dict[str, Any], tz: tzinfo
+    ) -> None:
+        """Turn a short ID, a food's name, or a meal into the entries it means."""
+        rows = await day_logs(user_id, self._db, now_in(tz))
+        wanted = [str(r) for r in args.get("log_ids") or [args.get("log_id")] if r]
+        meal = args.get("meal")
+        if tool == "delete_health_log" and meal and not wanted:
+            found = [str(r["id"]) for r in rows if r.get("meal") == meal]
+            if not found:
+                logged = ", ".join(dict.fromkeys(str(r["meal"]) for r in rows if r.get("meal")))
+                raise APIError(
+                    404,
+                    "NOT_FOUND",
+                    f"No {meal} is logged today. Meals logged: {logged or 'none'}.",
+                )
+            args.update(log_id=None, log_ids=found)
+            return
+        if not wanted:
+            raise APIError(422, "NOT_FOUND", "Say which entry: pass log_id or meal.")
+        found = []
+        for ref in wanted:
+            ref = ref.strip("[] ")
+            hits = match([{**r, "title": r.get("title") or r.get("kind")} for r in rows], ref)
+            if len(hits) > 1:
+                options = "; ".join(f"{short(r['id'])} {_name_log(r)}" for r in hits[:8])
+                raise APIError(409, "AMBIGUOUS", f"Several entries match “{ref}”: {options}.")
+            if hits:
+                found.append(str(hits[0]["id"]))
+            elif len(ref) == 36 and await get_health_log(user_id, self._db, ref):
+                found.append(ref)  # From another day.
+            else:
+                raise APIError(
+                    404, "NOT_FOUND", f"No health entry matches “{ref}”. Use an ID in LIVE STATE."
+                )
+        if tool == "update_health_log":
+            args["log_id"] = found[0]
+        else:
+            args.update(log_id=None, meal=None, log_ids=list(dict.fromkeys(found)))
 
     async def _check_event_conflict_note(
         self,
@@ -1334,14 +1508,43 @@ class ToolExecutor:
             }
 
         if tool == "delete_health_log":
-            before = await delete_health_log(user_id, self._db, validated["log_id"])
-            if not before:
+            gone = []
+            for log_id in validated["log_ids"] or [validated["log_id"]]:
+                before = log_id and await delete_health_log(user_id, self._db, log_id)
+                if before:
+                    await audit("health_log", log_id, before, None)
+                    gone.append(before)
+            if not gone:
                 raise APIError(404, "INVALID_ACTION", "Health entry not found")
-            await audit("health_log", validated["log_id"], before, None)
             return {
                 "status": "applied",
                 "entity_type": "health_log",
-                "entity_id": validated["log_id"],
+                "entity_id": str(gone[0]["id"]),
+                "deleted": [_name_log(r) for r in gone],
+            }
+
+        if tool == "update_health_log":
+            log_id = validated["log_id"]
+            before = await get_health_log(user_id, self._db, log_id)
+            if not before:
+                raise APIError(404, "INVALID_ACTION", "Health entry not found")
+            change = {k: validated[k] for k in ("meal", "logged_at") if validated[k]}
+            if before.get("kind") == "food":
+                change |= _new_amount(before, validated)
+            elif validated["amount"] or validated["quantity"]:
+                change["amount"] = validated["amount"] or validated["quantity"]
+                if before.get("kcal") and before.get("amount"):
+                    ratio = float(change["amount"]) / float(before["amount"])
+                    change["kcal"] = round(float(before["kcal"]) * ratio)
+            if not change:
+                raise APIError(422, "INVALID_ACTION", "Say what to change about that entry.")
+            after = await update_health_log(user_id, self._db, log_id, change)
+            await audit("health_log", log_id, before, after)
+            return {
+                "status": "applied",
+                "entity_type": "health_log",
+                "entity_id": log_id,
+                "now": _name_log(after or {**before, **change}),
             }
 
         if tool == "save_note":
@@ -1402,6 +1605,7 @@ class ToolExecutor:
         cached_total = 0
         turn_tainted = tainted
         seen_writes: dict[str, dict[str, Any]] = {}
+        failed_lookups: set[str] = set()
 
         for _round in range(MAX_TOOL_ROUNDS):
             if llm_calls >= MAX_LLM_CALLS:
@@ -1437,13 +1641,33 @@ class ToolExecutor:
             if not res.tool_calls:
                 answer = res.content.strip()
                 problem = self._reply_problem(answer, cards, source_text)
+                untrue = None
+                if not problem and failed_lookups and hides_failure(answer):
+                    problem = untrue = FAILED_NOTE
+                elif not problem and not private:
+                    # Never older replies: a wrong figure there would prove itself.
+                    facts = [_as_text(m) for m in messages if m.get("role") == "system"]
+                    facts += [_as_text(m) for m in working if m.get("role") == "tool"]
+                    facts += [_as_text(m) for m in messages if m.get("role") == "user"][-1:]
+                    odd = unknown_kcal(answer, source_text, facts)
+                    if odd:
+                        problem = untrue = (
+                            f"These calorie figures are not in the data: {', '.join(odd)}. Use "
+                            "only figures from LIVE STATE and tool results. They are already "
+                            "added up."
+                        )
                 if problem and problem not in nudges and llm_calls < MAX_LLM_CALLS:
                     nudges.add(problem)
                     if answer:
                         working.append({"role": "assistant", "content": answer})
                     working.append({"role": "system", "content": problem})
                     continue
-                if problem and answer:
+                if untrue == FAILED_NOTE:
+                    answer = "I couldn't look that up just now, so I won't guess. Try again soon."
+                elif untrue:
+                    day = await health_summary(user_id, self._db)
+                    answer = _food_answer(day)
+                elif problem and answer:
                     # It still claims a change that never happened. Say what is true instead.
                     answer = _plain_outcome(cards, nothing="I haven't changed anything yet. ")
                 return answer or _plain_outcome(cards), cards, {
@@ -1563,6 +1787,21 @@ class ToolExecutor:
                     except Exception as exc:
                         # Give the model the reason so it can fix the call or say so plainly.
                         read_res = {"error": _tool_problem(tool_name, exc)}
+                    if lookup_failed(tool_name, read_res):
+                        read_res = {**read_res, "note": FAILED_NOTE}
+                        failed_lookups.add(tool_name)
+                    elif tool_name in LOOKUPS:
+                        failed_lookups.clear()  # Another source had it.
+                    if tool_name == "search_memory" and isinstance(read_res.get("results"), list):
+                        # Old mail and news would make every later change in this turn need a
+                        # confirm. Use them only when asked for.
+                        hide = [
+                            tag
+                            for tag, words in (("[email ", MAIL_WORDS), ("[news ", NEWS_WORDS))
+                            if source_text and not words.search(source_text)
+                        ]
+                        found = read_res["results"]
+                        read_res["results"] = [r for r in found if not r.startswith(tuple(hide))]
                     if tool_name == "web_search" and isinstance(read_res, dict):
                         srcs = read_res.get("sources")
                         if isinstance(srcs, list) and srcs:
@@ -1649,6 +1888,10 @@ class ToolExecutor:
                             user_id, validated_args["query"], db=self._db
                         )
                         risk = "high" if len(hits) > 1 else "low"
+                    if tool_name == "delete_health_log" and not validated_args.get("meal"):
+                        # One meal is one thing to the user. A pile of separate entries is not.
+                        if len(validated_args.get("log_ids") or []) > 1:
+                            risk = "high"
                     summary = await self._describe_write(user_id, tool_name, validated_args)
                     conflict_warn = await self._check_event_conflict_note(
                         user_id, tool_name, validated_args
@@ -1771,9 +2014,15 @@ class ToolExecutor:
                     }
                     if when := _spoken_time(validated_args, tz):
                         tool_reply["now_set_for"] = when
-                    for extra in ("logged", "total_kcal", "burned_kcal", "title"):
+                    for extra in ("logged", "total_kcal", "burned_kcal", "title", "deleted", "now"):
                         if applied.get(extra) is not None:
                             tool_reply[extra] = applied[extra]
+                    if applied.get("entity_type") == "health_log" and not private:
+                        day = await health_summary(user_id, self._db)
+                        tool_reply["today_now"] = {
+                            "kcal": day["today"]["kcal"], "left": day["left_today"]["kcal"],
+                            "by_meal": day["kcal_by_meal"],
+                        }  # fmt: skip
                     if applied.get("entity_type") == "project":
                         tool_reply["project_id"] = short(ent_id)
                     if conflict_warn:
@@ -2096,9 +2345,9 @@ class ToolExecutor:
             if before is None:
                 await delete_health_log(user_id, self._db, entity_id)
             elif isinstance(before, dict):
-                await insert_health_log(
-                    user_id, self._db, {k: v for k, v in before.items() if k != "user_id"}
-                )
+                old = {k: v for k, v in before.items() if k != "user_id"}
+                if not await update_health_log(user_id, self._db, entity_id, old):
+                    await insert_health_log(user_id, self._db, old)
 
         await insert_audit_log(
             user_id,
