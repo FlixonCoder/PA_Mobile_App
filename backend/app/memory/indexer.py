@@ -145,6 +145,8 @@ class IndexWorker:
 
                 if changed:
                     vectors = await self._embedder.embed_texts([d.content for d in changed])
+                    if not vectors and not self._embedder.available:
+                        break  # Not this item's fault. Leave the queue for when the model is back.
                     if len(vectors) != len(changed):
                         await bump_index_queue_attempt(u_id, self._db, q_id, attempts)
                         continue

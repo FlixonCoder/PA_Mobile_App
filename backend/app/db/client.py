@@ -46,20 +46,44 @@ class SupabaseRestClient:
             headers["Prefer"] = prefer
         return headers
 
+    async def _send(self, method: str, path: str, what: str, **kwargs: Any) -> Any:
+        """One request. A dropped or slow connection becomes an APIError like any other failure."""
+        reading = method == "GET"
+        for attempt in (1, 2):
+            try:
+                resp = await self._client.request(
+                    method, f"{self._base_url}/rest/v1/{path}", **kwargs
+                )
+                if resp.status_code >= 400:
+                    raise APIError(502, "DB_ERROR", f"Supabase {what} failed ({resp.status_code})")
+                return resp.json() if resp.content else None
+            except (httpx.HTTPError, ValueError) as exc:
+                # Only reads are safe to repeat: a write may have landed before the line dropped.
+                if reading and attempt == 1 and not isinstance(exc, httpx.TimeoutException):
+                    continue
+                raise APIError(
+                    504,
+                    "DB_UNREACHABLE",
+                    "Your saved data didn't load in time. Try again in a moment."
+                    if reading or path.startswith("rpc/")
+                    else "The database didn't confirm that save, so it may or may not have "
+                    "gone through. Check before trying again.",
+                ) from exc
+        raise AssertionError("unreachable")
+
     async def select(
         self,
         table: str,
         *,
         params: dict[str, str],
     ) -> list[dict[str, Any]]:
-        resp = await self._client.get(
-            f"{self._base_url}/rest/v1/{table}",
+        data = await self._send(
+            "GET",
+            table,
+            "select",
             headers=self._headers(),
             params=params,
         )
-        if resp.status_code >= 400:
-            raise APIError(502, "DB_ERROR", f"Supabase select failed ({resp.status_code})")
-        data = resp.json()
         return data if isinstance(data, list) else []
 
     async def insert(
@@ -75,15 +99,14 @@ class SupabaseRestClient:
             mode = "ignore-duplicates" if ignore_duplicates else "merge-duplicates"
             prefer_parts.append(f"resolution={mode}")
         params = {"on_conflict": on_conflict} if on_conflict else None
-        resp = await self._client.post(
-            f"{self._base_url}/rest/v1/{table}",
+        data = await self._send(
+            "POST",
+            table,
+            "insert",
             headers=self._headers(prefer=",".join(prefer_parts)),
             params=params,
             json=payload,
         )
-        if resp.status_code >= 400:
-            raise APIError(502, "DB_ERROR", f"Supabase insert failed ({resp.status_code})")
-        data = resp.json()
         return data if isinstance(data, list) else []
 
     async def update(
@@ -93,15 +116,14 @@ class SupabaseRestClient:
         params: dict[str, str],
         payload: dict[str, Any],
     ) -> list[dict[str, Any]]:
-        resp = await self._client.patch(
-            f"{self._base_url}/rest/v1/{table}",
+        data = await self._send(
+            "PATCH",
+            table,
+            "update",
             headers=self._headers(prefer="return=representation"),
             params=params,
             json=payload,
         )
-        if resp.status_code >= 400:
-            raise APIError(502, "DB_ERROR", f"Supabase update failed ({resp.status_code})")
-        data = resp.json()
         return data if isinstance(data, list) else []
 
     async def delete(
@@ -110,14 +132,13 @@ class SupabaseRestClient:
         *,
         params: dict[str, str],
     ) -> list[dict[str, Any]]:
-        resp = await self._client.delete(
-            f"{self._base_url}/rest/v1/{table}",
+        data = await self._send(
+            "DELETE",
+            table,
+            "delete",
             headers=self._headers(prefer="return=representation"),
             params=params,
         )
-        if resp.status_code >= 400:
-            raise APIError(502, "DB_ERROR", f"Supabase delete failed ({resp.status_code})")
-        data = resp.json()
         return data if isinstance(data, list) else []
 
     async def rpc(
@@ -125,11 +146,10 @@ class SupabaseRestClient:
         fn_name: str,
         payload: dict[str, Any],
     ) -> Any:
-        resp = await self._client.post(
-            f"{self._base_url}/rest/v1/rpc/{fn_name}",
+        return await self._send(
+            "POST",
+            f"rpc/{fn_name}",
+            f"rpc {fn_name}",
             headers=self._headers(),
             json=payload,
         )
-        if resp.status_code >= 400:
-            raise APIError(502, "DB_ERROR", f"Supabase rpc {fn_name} failed ({resp.status_code})")
-        return resp.json()

@@ -7,6 +7,7 @@ import type { MailAlert, ServerReply } from '../shared/types.ts';
 export interface MailFile { times: string[]; last: string }
 
 const DELAY = 10; // Minutes after the phone's check, so the two don't read the inbox at once.
+export const RETRY_MS = 15 * 60_000; // After a failed check. Asking again at once only adds to the trouble.
 
 /** The check that should have happened by now and hasn't, as "2026-12-24 13:00". */
 export function dueCheck(times: string[], last: string, now: Date): string | null {
@@ -22,6 +23,7 @@ export function dueCheck(times: string[], last: string, now: Date): string | nul
   return slot > last ? slot : null;
 }
 
+/** True when the inbox was read. On false, ask again after RETRY_MS. */
 export async function checkMail(
   post: (path: string, body: object) => Promise<ServerReply>, show: (mail: MailAlert) => void,
 ): Promise<boolean> {
@@ -30,5 +32,5 @@ export async function checkMail(
   const alerts = (reply.body.alerts ?? []) as MailAlert[];
   alerts.forEach(show);
   if (alerts.length) await post('/v1/voice/mail-seen', { ids: alerts.map(a => a.id) });
-  return true;
+  return reply.body.status !== 'error';
 }

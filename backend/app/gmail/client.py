@@ -33,6 +33,10 @@ class GmailUpstreamError(Exception):
     """Raised when Gmail API returns an unexpected non-auth failure."""
 
 
+class GmailMessageGoneError(GmailUpstreamError):
+    """Raised when one message can't be opened, usually because it was deleted."""
+
+
 def _decode_b64url(data: str) -> str:
     if not data:
         return ""
@@ -114,6 +118,12 @@ class GmailApiClient:
         if self._owns_client:
             await self._client.aclose()
 
+    async def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        try:
+            return await self._client.request(method, url, **kwargs)
+        except httpx.HTTPError as exc:
+            raise GmailUpstreamError(f"Google didn't answer ({type(exc).__name__})") from exc
+
     async def refresh_access_token(
         self,
         *,
@@ -121,7 +131,8 @@ class GmailApiClient:
         client_secret: str,
         refresh_token: str,
     ) -> str:
-        resp = await self._client.post(
+        resp = await self._request(
+            "POST",
             GOOGLE_OAUTH_ENDPOINT,
             data={
                 "client_id": client_id,
@@ -152,7 +163,8 @@ class GmailApiClient:
         *,
         params: httpx.QueryParams | dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        resp = await self._client.get(
+        resp = await self._request(
+            "GET",
             f"{GMAIL_API_BASE}{path}",
             headers={"Authorization": f"Bearer {access_token}"},
             params=params,
@@ -161,6 +173,8 @@ class GmailApiClient:
             raise GmailReauthRequiredError("Gmail access token unauthorized (401)")
         if resp.status_code == 404 and path.startswith("/history"):
             raise GmailStaleHistoryError("Gmail historyId expired (404)")
+        if resp.status_code == 404 and path.startswith("/messages/"):
+            raise GmailMessageGoneError(f"Gmail API {path} HTTP 404")
         if resp.status_code >= 400:
             raise GmailUpstreamError(f"Gmail API {path} HTTP {resp.status_code}")
         data = resp.json()

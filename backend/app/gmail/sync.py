@@ -24,8 +24,10 @@ from app.db.repos.gmail import (
 from app.errors import APIError
 from app.gmail.client import (
     GmailApiClient,
+    GmailMessageGoneError,
     GmailReauthRequiredError,
     GmailStaleHistoryError,
+    GmailUpstreamError,
     extract_clean_body,
 )
 from app.gmail.crypto import decrypt_refresh_token
@@ -85,6 +87,11 @@ def _suggestion_to_action_spec(
         },
         f"Email {task_kind} suggestion: {title}",
     )
+
+
+def _unavailable(exc: Exception) -> APIError:
+    logger.warning("Gmail request failed: %s", exc)
+    return APIError(502, "GMAIL_UNAVAILABLE", "Gmail didn't respond. Try again in a few minutes.")
 
 
 class GmailSyncService:
@@ -194,7 +201,29 @@ class GmailSyncService:
             ) from exc
 
     async def sync_user(self, user_id: UUID) -> dict[str, Any]:
-        """Run incremental or initial Gmail sync and store body-free digests + proposals."""
+        """Run incremental or initial Gmail sync. Any Gmail failure comes out as an APIError."""
+        try:
+            return await self._sync_user(user_id)
+        except GmailReauthRequiredError as exc:
+            account = await get_gmail_account(user_id, self._db) or {}
+            raise await self._reauth_needed(user_id, account, exc) from exc
+        except GmailUpstreamError as exc:
+            raise _unavailable(exc) from exc
+
+    async def _reauth_needed(
+        self, user_id: UUID, account: dict[str, Any], exc: Exception
+    ) -> APIError:
+        await self._mark_needs_reauth(
+            user_id, previous_status=str(account.get("status") or "active"), reason=str(exc)
+        )
+        return APIError(
+            401,
+            "GMAIL_REAUTH_REQUIRED",
+            "Gmail authorization rejected. Please reconnect Gmail.",
+        )
+
+    async def _sync_user(self, user_id: UUID) -> dict[str, Any]:
+        """Store body-free digests + proposals for new mail."""
         if not self._db.is_configured:
             return {"status": "skipped", "reason": "db_unconfigured", "ingested": 0}
 
@@ -202,8 +231,7 @@ class GmailSyncService:
         if not account:
             return {"status": "not_connected", "ingested": 0, "proposals": 0}
 
-        prev_status = str(account.get("status") or "active")
-        if prev_status == "disabled":
+        if account.get("status") == "disabled":
             return {"status": "disabled", "ingested": 0, "proposals": 0}
 
         access_token = await self._get_fresh_access_token(user_id, account)
@@ -213,35 +241,27 @@ class GmailSyncService:
         history_id = str(account.get("history_id") or "").strip() or None
         new_history_id: str | None = history_id
 
-        try:
-            if history_id:
-                try:
-                    candidate_ids, latest_hid = await self._gmail.list_history(
-                        access_token, start_history_id=history_id
-                    )
-                    if latest_hid:
-                        new_history_id = latest_hid
-                except GmailStaleHistoryError:
-                    candidate_ids = await self._gmail.list_messages(
-                        access_token, q=FIRST_SYNC_QUERY, max_results=MAX_MESSAGES_PER_SYNC
-                    )
-                    prof = await self._gmail.get_profile(access_token)
-                    if prof.get("historyId"):
-                        new_history_id = str(prof["historyId"])
-            else:
+        if history_id:
+            try:
+                candidate_ids, latest_hid = await self._gmail.list_history(
+                    access_token, start_history_id=history_id
+                )
+                if latest_hid:
+                    new_history_id = latest_hid
+            except GmailStaleHistoryError:
                 candidate_ids = await self._gmail.list_messages(
                     access_token, q=FIRST_SYNC_QUERY, max_results=MAX_MESSAGES_PER_SYNC
                 )
                 prof = await self._gmail.get_profile(access_token)
                 if prof.get("historyId"):
                     new_history_id = str(prof["historyId"])
-        except GmailReauthRequiredError as exc:
-            await self._mark_needs_reauth(user_id, previous_status=prev_status, reason=str(exc))
-            raise APIError(
-                401,
-                "GMAIL_REAUTH_REQUIRED",
-                "Gmail authorization rejected. Please reconnect Gmail.",
-            ) from exc
+        else:
+            candidate_ids = await self._gmail.list_messages(
+                access_token, q=FIRST_SYNC_QUERY, max_results=MAX_MESSAGES_PER_SYNC
+            )
+            prof = await self._gmail.get_profile(access_token)
+            if prof.get("historyId"):
+                new_history_id = str(prof["historyId"])
 
         deduped_ids = list(dict.fromkeys(candidate_ids))[:MAX_MESSAGES_PER_SYNC]
         already_seen = await existing_gmail_message_ids(user_id, self._db, deduped_ids)
@@ -249,7 +269,10 @@ class GmailSyncService:
 
         selected_metas: list[EmailMeta] = []
         for mid in pending_ids:
-            raw_meta = await self._gmail.get_message_metadata(access_token, mid)
+            try:
+                raw_meta = await self._gmail.get_message_metadata(access_token, mid)
+            except GmailMessageGoneError:
+                continue  # Deleted since it arrived. One missing email must not stop the rest.
             meta = parse_email_metadata(raw_meta)
             if should_ingest_email(meta, triage_rules):
                 selected_metas.append(meta)
@@ -261,9 +284,17 @@ class GmailSyncService:
             meta_chunk = selected_metas[start : start + READER_BATCH_SIZE]
             batch_pairs: list[tuple[EmailMeta, str]] = []
             for meta in meta_chunk:
-                full_msg = await self._gmail.get_message_full(access_token, meta.gmail_message_id)
+                try:
+                    full_msg = await self._gmail.get_message_full(
+                        access_token, meta.gmail_message_id
+                    )
+                except GmailMessageGoneError:
+                    continue
                 clean_body = extract_clean_body(full_msg, max_chars=1500)
                 batch_pairs.append((meta, clean_body))
+            if not batch_pairs:
+                continue
+            meta_chunk = [meta for meta, _body in batch_pairs]
 
             digests: list[EmailDigestOutput] = await summarize_email_batch(
                 user_id,
@@ -350,8 +381,18 @@ class GmailSyncService:
         account = await get_gmail_account(user_id, self._db)
         if not account:
             return {"error": "Gmail account is not connected."}
-        access_token = await self._get_fresh_access_token(user_id, account)
-        full_msg = await self._gmail.get_message_full(access_token, gmail_message_id)
+        try:
+            access_token = await self._get_fresh_access_token(user_id, account)
+            full_msg = await self._gmail.get_message_full(access_token, gmail_message_id)
+        except GmailMessageGoneError:
+            return {
+                "error": "That email isn't in the inbox any more, or the ID is wrong. "
+                "Take the exact ID from get_email_digest."
+            }
+        except GmailReauthRequiredError as exc:
+            raise await self._reauth_needed(user_id, account, exc) from exc
+        except GmailUpstreamError as exc:
+            raise _unavailable(exc) from exc
         meta = parse_email_metadata(full_msg)
         clean_body = extract_clean_body(full_msg, max_chars=1500)
         result = await summarize_single_email_excerpt(

@@ -11,12 +11,15 @@ from zoneinfo import ZoneInfo
 import httpx
 import pytest
 import respx
+from pydantic import SecretStr
 
 from app.agents.agenda import running_on
 from app.agents.executor import TURN_TOKENS, ToolExecutor, _fit
 from app.agents.live import tidy, today_line
 from app.agents.tools import compact_tool_result, get_openai_tools, select_tool_names
 from app.agents.when import clean_input, date_problem
+from app.config import Settings
+from app.db.client import SupabaseRestClient
 from app.errors import APIError
 from app.llm.client import GROQ_CHAT_URL
 from app.memory.embed import LocalEmbedder
@@ -119,10 +122,103 @@ def test_an_empty_reply_is_asked_again_and_never_saved_blank(chat: Chat) -> None
     assert chat.last["content"].startswith("I couldn't work out")
 
 
-def test_an_unexpected_failure_leaves_words_and_not_a_blank(chat: Chat) -> None:
-    out = chat.say("Shift the task date", {"unexpected": "shape"})
+def test_an_unexpected_failure_leaves_words_and_not_a_blank(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("surprise")
+
+    monkeypatch.setattr(ToolExecutor, "run_tool_loop", broken)
+    out = chat.say("Shift the task date")
     assert "event: error" in out
     assert chat.last["status"] == "failed" and "Something went wrong" in chat.last["content"]
+
+
+# ---- One broken part must not end the whole reply (24 December 2026)
+
+
+def test_a_malformed_model_reply_is_tried_again(chat: Chat) -> None:
+    chat.say("Shift the task date", {"unexpected": "shape"}, _message("Which task?"))
+    assert chat.last["content"] == "Which task?" and chat.last["status"] == "complete"
+
+
+@pytest.mark.parametrize(
+    "problem", [ValueError("no model"), httpx.ConnectError("down"), KeyError("x")]
+)
+def test_a_tool_that_breaks_does_not_break_the_chat(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch, problem: Exception
+) -> None:
+    async def broken(*_a: Any, **_k: Any) -> Any:
+        raise problem
+
+    for name in ("execute_read_tool", "apply_write_tool", "undo_latest"):
+        monkeypatch.setattr(ToolExecutor, name, broken)
+    chat.say(
+        "Add milk to my tasks, undo that, and what else is there?",
+        _message(
+            "",
+            _call("create_task", {"title": "Milk"}),
+            _call("list_tasks", {}, "2"),
+            _call("undo_last_change", {}, "3"),
+        ),
+        _message("I couldn't reach your tasks just now."),
+    )
+    assert chat.last["status"] == "complete" and "couldn't reach" in chat.last["content"]
+    told = [m["content"] for m in chat.sent[1]["messages"] if m["role"] == "tool"]
+    assert len(told) == 3 and "may not have saved" in told[0]
+    assert "isn't working right now" in told[1] and "surprise" not in str(told)
+    assert chat.db.tables["pending_actions"][0]["status"] == "failed"
+
+
+def test_memory_search_works_without_the_search_model(
+    chat: Chat, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_model(_self: Any) -> Any:
+        raise ValueError("Could not load model from any source.")
+
+    monkeypatch.setattr(LocalEmbedder, "_ensure_loaded_sync", no_model)
+    used: list[str] = []
+
+    async def rpc(name: str, payload: dict[str, Any]) -> Any:
+        used.append(name)
+        return []
+
+    chat.db.rpc = rpc  # type: ignore[method-assign]
+    chat.say(
+        "What did I say about tea?",
+        _message("", _call("search_memory", {"query": "tea"})),
+        _message("Nothing saved about tea."),
+    )
+    assert chat.last["content"] == "Nothing saved about tea."
+    assert used and not any("hybrid" in name for name in used)
+
+
+def test_a_change_is_still_reported_when_the_model_then_fails(chat: Chat) -> None:
+    busy = httpx.Response(400, json={"error": {"message": "bad request"}})
+    made = _message("", _call("create_task", {"title": "Milk"}))
+    out = chat.say("Add milk", made, busy, busy, busy)
+    assert "event: done" in out and chat.last["status"] == "complete"
+    assert chat.last["content"].startswith("Done.") and "stop there" in chat.last["content"]
+
+
+async def test_a_dropped_database_line_is_a_plain_error() -> None:
+    settings = Settings(
+        env="test", supabase_url="https://db.test", supabase_service_role_key=SecretStr("k")
+    )
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.method)
+        if calls == ["GET"] or request.method != "GET":
+            raise httpx.RemoteProtocolError("Server disconnected")
+        return httpx.Response(200, json=[{"id": "1"}])
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        db = SupabaseRestClient(settings, http)
+        assert await db.select("tasks", params={}) == [{"id": "1"}]  # Reads are tried twice.
+        with pytest.raises(APIError, match="may or may not"):
+            await db.insert("tasks", {"title": "Milk"})
+    assert calls == ["GET", "GET", "POST"]  # A save is never sent twice.
 
 
 def test_done_task_by_its_title(chat: Chat) -> None:

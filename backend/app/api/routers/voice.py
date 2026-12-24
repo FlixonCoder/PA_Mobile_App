@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hmac
+import logging
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
@@ -23,6 +24,7 @@ from app.notes.service import MAX_TRANSCRIPT, save_note
 from app.state import AppServices, ServicesDep
 from app.voice.service import DeviceState, handle_turn
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["voice"])
 HANDS_FREE_PATH = "/v1/chat/hands-free"
 TRANSCRIBE_PATH = "/v1/voice/transcribe"
@@ -147,6 +149,10 @@ async def mail_check(user_id: VoiceUser, services: ServicesDep) -> dict[str, Any
             await services.gmail_sync.sync_user(user_id)
         except APIError as exc:
             status = "needs_reauth" if exc.code == "GMAIL_REAUTH_REQUIRED" else "error"
+        except Exception:
+            # Urgent mail that is already stored still gets shown below.
+            logger.exception("Mail check failed")
+            status = "error"
     rows = await list_unalerted_urgent(user_id, services.db)
     return {
         "status": status,

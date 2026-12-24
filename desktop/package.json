@@ -1,7 +1,7 @@
 {
   "name": "tabs-desktop",
   "productName": "Jarvis",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Jarvis for Windows. Waits in the tray until you call it.",
   "author": "Junaid Khan",
   "private": true,

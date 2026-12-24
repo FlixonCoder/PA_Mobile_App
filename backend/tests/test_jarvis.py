@@ -21,6 +21,7 @@ from app.agents.tools import (
     get_openai_tools,
     select_tool_names,
 )
+from app.errors import APIError
 from app.health.foods import find_food, resolve_food
 from app.health.goals import daily_targets, exercise_kcal
 from app.llm.client import GROQ_AUDIO_URL, GROQ_CHAT_URL, CompletionResult, GroqClient
@@ -498,6 +499,29 @@ def test_urgent_mail_is_shown_once_and_never_from_flagged_mail() -> None:
         assert client.post(
             "/v1/voice/mail-seen", headers=headers, json={"ids": ["x),or(1"]}
         ).status_code == 422
+
+
+@pytest.mark.parametrize("problem", [RuntimeError("x"), APIError(502, "GMAIL_UNAVAILABLE", "x")])
+def test_mail_check_answers_even_when_gmail_fails(
+    problem: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = VoiceRig()
+    rig.db.tables["gmail_accounts"] = [{"user_id": rig.uid, "status": "active"}]
+
+    async def broken(_user: Any) -> Any:
+        raise problem
+
+    async def stored(*_a: Any) -> list[dict[str, Any]]:
+        return [{"id": "1", "from_name": "College", "urgent_reason": "Fee due today"}]
+
+    monkeypatch.setattr("app.api.routers.voice.list_unalerted_urgent", stored)
+    rig.client.app.state.services.gmail_sync.sync_user = broken  # type: ignore[attr-defined]
+    with rig.client as client:
+        headers = {**rig.headers(), "Content-Type": "application/json"}
+        reply = client.post("/v1/voice/mail-check", headers=headers)
+        assert reply.status_code == 200
+        alerts = [{"id": "1", "title": "College", "body": "Fee due today"}]
+        assert reply.json() == {"status": "error", "alerts": alerts}
 
 
 def test_done_button_completes_only_own_tasks() -> None:

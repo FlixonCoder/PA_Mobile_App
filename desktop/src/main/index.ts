@@ -6,7 +6,7 @@ import { clearSession, hasSession, post, postJson, saveSession } from './backend
 import { FocusGuard, NO_FOCUS, type FocusFile } from './focus/guard.ts';
 import type { FocusRules } from './focus/policy.ts';
 import type { Desktop } from './focus/win32.ts';
-import { checkMail, dueCheck, type MailFile } from './mail.ts';
+import { checkMail, dueCheck, RETRY_MS, type MailFile } from './mail.ts';
 import { NoteKeeper } from './notes.ts';
 import { idleSeconds, isLocked, watchPresence } from './presence.ts';
 import { registerScheme, serveWindows } from './protocol.ts';
@@ -89,14 +89,15 @@ function start() {
   }, () => present() && settings.all.ringReminders);
 
   const mailFile = new JsonFile<MailFile>(dataPath('mail.json'), { times: ['08:00', '13:00', '19:00'], last: '' });
-  let checking = false;
+  let checking = false, retryAt = 0;
   const mailTick = async () => {
     const slot = dueCheck(mailFile.all.times, mailFile.all.last, new Date());
-    if (!slot || checking || !hasSession() || !present()) return;
+    if (!slot || checking || Date.now() < retryAt || !hasSession() || !present()) return;
     checking = true;
+    retryAt = Date.now() + RETRY_MS;
     try {
       const ok = await checkMail(postJson, mail => addCard({ kind: 'mail', key: mail.id, mail }));
-      if (ok) mailFile.set({ last: slot });
+      if (ok) { mailFile.set({ last: slot }); retryAt = 0; }
     } finally { checking = false; }
   };
 

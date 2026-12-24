@@ -108,6 +108,13 @@ describe('mail', () => {
     expect(order).toEqual(['/v1/voice/mail-check', 'show m1', '/v1/voice/mail-seen']);
     expect(await checkMail(async () => ({ code: 503, body: {} }), () => {})).toBe(false);
   });
+
+  it('still shows stored alerts when Gmail itself could not be read, and asks again later', async () => {
+    const shown: string[] = [];
+    const post = async (): Promise<ServerReply> => ({ code: 200, body: { status: 'error', alerts: [{ id: 'm1', title: 'Fee', body: 'Today' }] } });
+    expect(await checkMail(post, m => shown.push(m.id))).toBe(false);
+    expect(shown).toEqual(['m1']);
+  });
 });
 
 describe('shortcut', () => {

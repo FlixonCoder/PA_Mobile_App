@@ -129,6 +129,20 @@ YES = re.compile(
 NO = re.compile(r"^(?:no|nope|don'?t|do not|cancel|leave (?:it|them)|keep (?:it|them))\b", re.I)
 
 
+def _did_something(cards: list[dict[str, Any]]) -> bool:
+    return any(c.get("type") not in ("sources", "news") for c in cards)
+
+
+def _tool_problem(tool: str, exc: Exception, *, writing: bool = False) -> str:
+    """Why a tool failed, in words the model can pass on. One broken tool never ends a reply."""
+    if isinstance(exc, APIError):
+        return exc.message
+    logger.error("Tool %s failed: %s", tool, type(exc).__name__, exc_info=exc)
+    if writing:
+        return "That hit an unexpected problem and may not have saved. Tell the user to check it."
+    return "That part isn't working right now. Tell the user, and answer without it if you can."
+
+
 def _plain_outcome(cards: list[dict[str, Any]], *, nothing: str = "") -> str:
     """What really happened, for when the model gives no usable words. Never blank."""
     applied = [str(c["summary"]) for c in cards if c.get("status") == "applied"]
@@ -1412,6 +1426,10 @@ class ToolExecutor:
                 allowed = allowed | {exc.tool}
                 tools_spec = get_openai_tools(toolset, allowed)
                 continue
+            except APIError:
+                if not _did_something(cards):
+                    raise
+                break  # Something already happened. Report it instead of only an error.
             tok_in_total += res.tokens_in
             tok_out_total += res.tokens_out
             cached_total += res.cached_tokens
@@ -1519,7 +1537,10 @@ class ToolExecutor:
                     continue
 
                 if tool_name == "undo_last_change":
-                    undo_reply = await self.undo_latest(user_id)
+                    try:
+                        undo_reply = await self.undo_latest(user_id)
+                    except Exception as exc:
+                        undo_reply = {"undone": False, "error": _tool_problem(tool_name, exc)}
                     if undo_reply["undone"]:
                         cards.append({"type": "undo", "summary": undo_reply["what"]})
                     working.append(
@@ -1539,9 +1560,9 @@ class ToolExecutor:
                             await self._prepare_read(user_id, validated_args, tz),
                             groq=groq,
                         )
-                    except APIError as exc:
+                    except Exception as exc:
                         # Give the model the reason so it can fix the call or say so plainly.
-                        read_res = {"error": exc.message}
+                        read_res = {"error": _tool_problem(tool_name, exc)}
                     if tool_name == "web_search" and isinstance(read_res, dict):
                         srcs = read_res.get("sources")
                         if isinstance(srcs, list) and srcs:
@@ -1632,14 +1653,15 @@ class ToolExecutor:
                     conflict_warn = await self._check_event_conflict_note(
                         user_id, tool_name, validated_args
                     )
-                except APIError as exc:
+                except Exception as exc:
+                    problem = _tool_problem(tool_name, exc)
                     # One correction per turn. If the model insists, it may know better.
-                    date_checked = date_checked or exc.code == "WRONG_DATE"
+                    date_checked = date_checked or getattr(exc, "code", "") == "WRONG_DATE"
                     working.append(
                         {
                             "role": "tool",
                             "tool_call_id": call_id,
-                            "content": compact_tool_result({"error": exc.message}),
+                            "content": compact_tool_result({"error": problem}),
                         }
                     )
                     continue
@@ -1699,7 +1721,8 @@ class ToolExecutor:
                             message_id=message_id,
                             pending_action_id=str(pending["id"]),
                         )
-                    except APIError as exc:
+                    except Exception as exc:
+                        problem = _tool_problem(tool_name, exc, writing=True)
                         await update_pending_action(
                             user_id, self._db, str(pending["id"]), status="failed"
                         )
@@ -1708,7 +1731,7 @@ class ToolExecutor:
                                 "role": "tool",
                                 "tool_call_id": call_id,
                                 "content": compact_tool_result(
-                                    {"applied": False, "error": exc.message}
+                                    {"applied": False, "error": problem}
                                 ),
                             }
                         )
@@ -1807,21 +1830,27 @@ class ToolExecutor:
         answer = ""
         if llm_calls < MAX_LLM_CALLS:
             working, room = _fit(working, [])
-            final_res = await groq.complete(
-                tier=tier,
-                messages=working,
-                lane="tool",
-                purpose="tool_loop_final",
-                user_id=user_id,
-                room=room,
-                reasoning_effort=reasoning_effort,
-            )
-            tok_in_total += final_res.tokens_in
-            tok_out_total += final_res.tokens_out
-            cached_total += final_res.cached_tokens
-            answer = final_res.content.strip()
-            if self._reply_problem(answer, cards, source_text):
-                answer = ""
+            try:
+                final_res = await groq.complete(
+                    tier=tier,
+                    messages=working,
+                    lane="tool",
+                    purpose="tool_loop_final",
+                    user_id=user_id,
+                    room=room,
+                    reasoning_effort=reasoning_effort,
+                )
+            except APIError as exc:
+                if not _did_something(cards):
+                    raise
+                answer = f"{_plain_outcome(cards)} I had to stop there: {exc.message}"
+            else:
+                tok_in_total += final_res.tokens_in
+                tok_out_total += final_res.tokens_out
+                cached_total += final_res.cached_tokens
+                answer = final_res.content.strip()
+                if self._reply_problem(answer, cards, source_text):
+                    answer = ""
         return answer or _plain_outcome(cards), cards, {
             "tokens_in": tok_in_total,
             "tokens_out": tok_out_total,

@@ -11,6 +11,8 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+RETRY_AFTER_S = 600.0  # The model is downloaded on first use, and that can fail for a while.
+
 
 class LocalEmbedder:
     """Lazy-loads fastembed on first use and unloads after idle timeout to save Render RAM."""
@@ -26,7 +28,12 @@ class LocalEmbedder:
         self._model: Any = None
         self._last_used_at: float = 0.0
         self._lock = asyncio.Lock()
-        self.available: bool = True
+        self._off_until: float = 0.0
+
+    @property
+    def available(self) -> bool:
+        """False for a while after a failure. Callers use plain word search until then."""
+        return time.monotonic() >= self._off_until
 
     def _ensure_loaded_sync(self) -> Any:
         if self._model is None:
@@ -57,9 +64,10 @@ class LocalEmbedder:
         async with self._lock:
             try:
                 return await asyncio.to_thread(self._embed_sync, texts)
-            except (MemoryError, ImportError, OSError) as exc:
+            except Exception as exc:
+                # A failed download is a plain ValueError. It must never end a chat reply.
                 logger.warning("LocalEmbedder unavailable (%s); falling back to FTS", exc)
-                self.available = False
+                self._off_until = time.monotonic() + RETRY_AFTER_S
                 self._model = None
                 return []
 

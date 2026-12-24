@@ -532,3 +532,69 @@ async def test_get_email_digest_taints_turn_and_forces_write_confirm() -> None:
     assert cards[0]["status"] == "proposed"
     assert cards[0]["risk"] == "high"
     assert cards[0]["tainted"] is True
+
+
+def _gone_inbox(db: GmailFakeDB, uid: UUID, statuses: dict[str, int]) -> GmailSyncService:
+    """An inbox whose history lists messages that answer with the given status."""
+    key = Fernet.generate_key().decode("ascii")
+    db.tables["gmail_accounts"].append(
+        {
+            "user_id": str(uid),
+            "refresh_token_enc": encrypt_refresh_token("refresh", key),
+            "status": "active",
+            "history_id": "100",
+        }
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "t"})
+        if path.endswith("/history"):
+            added = [{"messagesAdded": [{"message": {"id": mid}}]} for mid in statuses]
+            return httpx.Response(200, json={"historyId": "200", "history": added})
+        code = statuses[path.rsplit("/", 1)[-1]]
+        if code == 0:
+            raise httpx.ConnectTimeout("slow")
+        mid = path.rsplit("/", 1)[-1]
+        labels = ["INBOX", "CATEGORY_PROMOTIONS"]
+        return httpx.Response(code, json={"id": mid, "threadId": "t", "labelIds": labels})
+
+    settings = Settings(
+        env="test",
+        google_client_id="cid",
+        google_client_secret=SecretStr("s"),
+        token_enc_key=SecretStr(key),
+    )
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return GmailSyncService(
+        settings,
+        db,  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        gmail_api=GmailApiClient(http_client=http),
+    )
+
+
+async def test_a_deleted_email_is_skipped_and_never_seen_again() -> None:
+    uid, db = uuid4(), GmailFakeDB()
+    service = _gone_inbox(db, uid, {"1a2939e0db448868": 404, "still_here": 200})
+    got = await service.sync_user(uid)
+    assert got["status"] == "ok" and got["scanned"] == 2
+    # The position moves on, so the next check doesn't meet the same missing email.
+    assert db.tables["gmail_accounts"][0]["history_id"] == "200"
+    opened = await service.read_email_on_demand(uid, "1a2939e0db448868")
+    assert "isn't in the inbox" in opened["error"]
+
+
+@pytest.mark.parametrize(("status", "code"), [(500, "GMAIL_UNAVAILABLE"), (0, "GMAIL_UNAVAILABLE"),
+                                              (401, "GMAIL_REAUTH_REQUIRED")])  # fmt: skip
+async def test_other_gmail_failures_are_plain_errors(status: int, code: str) -> None:
+    uid, db = uuid4(), GmailFakeDB()
+    service = _gone_inbox(db, uid, {"m": status})
+    for call in (service.sync_user(uid), service.read_email_on_demand(uid, "m")):
+        with pytest.raises(APIError) as failed:
+            await call
+        assert failed.value.code == code
+    account = db.tables["gmail_accounts"][0]
+    assert account["history_id"] == "100"  # Nothing is skipped when Gmail itself is down.
+    assert account["status"] == ("needs_reauth" if status == 401 else "active")

@@ -592,7 +592,10 @@ async def send_chat_message(
             except Exception:
                 # Anything unexpected used to leave a blank reply in the chat for good.
                 logger.exception("Chat turn failed")
-                message = "Something went wrong on the server. Check your planner, then try again."
+                message = (
+                    "Something went wrong on the server and I couldn't finish. If you asked for "
+                    "a change, check whether it was made before you send this again."
+                )
                 await update_assistant_message(
                     user.user_id,
                     services.db,

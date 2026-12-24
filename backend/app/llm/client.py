@@ -327,8 +327,16 @@ class GroqClient:
                     await self._pool.update_from_headers(
                         lease.key_label, lease.model, dict(resp.headers)
                     )
-                    body = resp.json()
-                    msg_obj = body["choices"][0]["message"]
+                    try:
+                        body = resp.json()
+                        msg_obj = dict(body["choices"][0]["message"])
+                    except (ValueError, KeyError, IndexError, TypeError) as exc:
+                        if not server_retried:
+                            server_retried = True
+                            continue
+                        raise APIError(
+                            502, "LLM_UPSTREAM_ERROR", "The AI sent back a broken reply. Try again."
+                        ) from exc
                     content = str(msg_obj.get("content") or "")
                     raw_tool_calls = msg_obj.get("tool_calls") or []
                     tool_calls = raw_tool_calls if isinstance(raw_tool_calls, list) else []
