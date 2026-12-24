@@ -117,7 +117,7 @@ def test_pack_context_trims_lowest_priority_first_and_keeps_core_and_top_facts()
 
     joined = "\n".join(m["content"] for m in packed)
     assert est <= 450 or len(packed) >= 3
-    assert "You are Tabs" in packed[0]["content"]
+    assert "You are Jarvis" in packed[0]["content"]
     assert "Important user fact #0" in joined
     assert "Important user fact #4" in joined
     assert "retrieved chunk two" not in joined

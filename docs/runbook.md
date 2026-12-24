@@ -44,7 +44,7 @@ If Gmail sync sets `gmail_accounts.status = 'needs_reauth'` or revokes the refre
    Invoke-RestMethod https://<your-render-service>.onrender.com/health
    ```
 4. If the Supabase Auth JWKS cache failed during downtime, restart the Render service so `JWKS` and `PostgREST` connections recover immediately.
-5. Check **Table Editor** / SQL Editor to confirm migrations `0001` through `0007` remain applied (`briefings`, `reminders`, `pending_actions`, `audit_log`, etc.).
+5. Check **Table Editor** / SQL Editor to confirm migrations `0001` through `0008` remain applied (`briefings`, `reminders`, `pending_actions`, `audit_log`, etc.).
 
 ---
 
@@ -105,6 +105,16 @@ Run once per month from `backend/`:
 3. Set up an external 5-minute cron (GitHub Actions workflow or cron-job.org / UptimeRobot) calling:
    - `POST https://<your-render-service>.onrender.com/internal/tick`
    - Header: `X-Tick-Secret: <TICK_SECRET>`
+
+---
+
+## 7a. Voice, Alarms & Focus Checks
+
+- **Jarvis doesn't wake:** check the “Jarvis” notification is showing. If not, open the app and start listening. Set **Keen** in the radio menu for noisy rooms. Allow background use, and on Xiaomi, Oppo, Vivo, or Realme also turn on Autostart for tabs.
+- **“Voice session has expired”:** open the app once. To revoke every phone, use Settings → Sign out all devices.
+- **Reminders don't ring:** check the app's “Reminders” notification channel and Alarms & reminders access.
+- **Reels or Shorts not blocked after an app update:** those apps rename their internal views. Update the `players` list in `FocusGuard.kt`. App blocking and limits don't depend on it.
+- **Mail alerts:** Gmail must show as connected in Mail Digest. Urgent mail that hasn't been shown yet: `select subject, urgent_reason from email_digests where urgent and alerted_at is null;`
 
 ---
 

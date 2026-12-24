@@ -14,7 +14,7 @@ jest.mock('react-native', () => ({
 
 import { AppState, PermissionsAndroid } from 'react-native';
 
-import { allowAudio } from '@/lib/nativeVoice';
+import { allowAudio, plainError } from '@/lib/nativeVoice';
 
 const check = jest.mocked(PermissionsAndroid.check);
 const request = jest.mocked(PermissionsAndroid.request);
@@ -63,7 +63,15 @@ it('does not start a wake session without notification access', async () => {
 it('rejects recording when the app stays in the background', async () => {
   check.mockResolvedValue(true);
   Object.assign(AppState, { currentState: 'background' });
-  const result = expect(allowAudio(false)).rejects.toThrow(/Return to Tabs/);
+  const result = expect(allowAudio(false)).rejects.toThrow(/Return to tabs/);
   await jest.advanceTimersByTimeAsync(1600);
   await result;
+});
+
+it('shows only the readable part of a native error', () => {
+  const wrapped = "Call to function 'TabsVoice.stopFocus' has been rejected.\n→ Caused by: ";
+  expect(plainError(new Error(wrapped + 'java.lang.IllegalStateException: Strict focus is on.'), 'x')).toBe('Strict focus is on.');
+  expect(plainError(new Error(wrapped + 'Strict focus is on.'), 'x')).toBe('Strict focus is on.');
+  expect(plainError(new Error('Sign in again to talk to Jarvis.'), 'x')).toBe('Sign in again to talk to Jarvis.');
+  expect(plainError('?', 'Could not start.')).toBe('Could not start.');
 });

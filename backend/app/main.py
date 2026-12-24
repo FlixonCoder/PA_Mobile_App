@@ -27,6 +27,8 @@ from app.api.routers import (
     search,
     sync,
     usage,
+    voice,
+    wellness,
 )
 from app.config import Settings, get_settings
 from app.errors import APIError
@@ -80,14 +82,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             # Voice has a separate streaming limit, enforced after authentication.
             if (
-                request.url.path in (chat.VOICE_PATH, chat.HANDS_FREE_PATH)
+                request.url.path
+                in (
+                    chat.VOICE_PATH,
+                    voice.HANDS_FREE_PATH,
+                    voice.TRANSCRIBE_PATH,
+                    wellness.PHOTO_PATH,
+                )
                 and request.method == "POST"
             ):
                 return _security_headers(await call_next(request), req_id)
+            # A long spoken note is plain text but larger than an ordinary message.
+            max_bytes = (
+                120_000
+                if request.url.path in (voice.NOTE_PATH, wellness.APP_NOTE_PATH)
+                else resolved_settings.max_request_bytes
+            )
             content_length = request.headers.get("content-length")
             if content_length is not None:
                 try:
-                    if int(content_length) > resolved_settings.max_request_bytes:
+                    if int(content_length) > max_bytes:
                         return _security_headers(
                             JSONResponse(
                                 status_code=413,
@@ -115,7 +129,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     )
 
             body = await request.body()
-            if len(body) > resolved_settings.max_request_bytes:
+            if len(body) > max_bytes:
                 return _security_headers(
                     JSONResponse(
                         status_code=413,
@@ -175,6 +189,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(search.router)
     app.include_router(sync.router)
     app.include_router(usage.router)
+    app.include_router(voice.router)
+    app.include_router(wellness.router)
     app.include_router(internal.router)
     return app
 

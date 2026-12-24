@@ -30,6 +30,7 @@ from app.news.service import NewsService
 from app.notifications.push import PushService
 from app.scheduler.runner import TickRunner
 from app.search.service import WebSearchService
+from app.voice.service import VoiceMemory
 
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
 logger = logging.getLogger(__name__)
@@ -120,6 +121,7 @@ class AppServices:
             gmail_sync=self.gmail_sync,
             news_service=self.news_service,
             briefing_generator=self.briefing_generator,
+            push_service=self.push_service,
         )
         self.executor = ToolExecutor(
             self.db,
@@ -127,8 +129,10 @@ class AppServices:
             gmail_sync=self.gmail_sync,
             news_service=self.news_service,
             search_service=self.search_service,
+            groq=self.groq,
         )
         self.rate_limiter = SlidingWindowLimiter(max_requests=20, window_seconds=60.0)
+        self.voice_memory: dict[UUID, VoiceMemory] = {}
         self._user_locks: dict[UUID, asyncio.Lock] = {}
         self._abort_events: dict[UUID, asyncio.Event] = {}
         self._user_turn_counters: dict[UUID, tuple[int, float]] = {}

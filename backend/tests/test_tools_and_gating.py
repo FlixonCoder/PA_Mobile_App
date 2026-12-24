@@ -149,9 +149,14 @@ def test_risk_classification_rules() -> None:
     assert classify_write_risk("create_task", tainted=True, source="chat") == "high"
     # Email-derived always requires confirmation
     assert classify_write_risk("create_task", tainted=False, source="email") == "high"
-    # Deletes and updates always require confirmation
-    assert classify_write_risk("delete_task", tainted=False, source="chat") == "high"
-    assert classify_write_risk("update_task", tainted=False, source="chat") == "high"
+    # The owner's own calendar and task requests apply at once, with Undo
+    for tool in ("update_task", "delete_task", "complete_task", "update_event", "delete_event"):
+        assert classify_write_risk(tool, tainted=False, source="chat") == "low"
+        assert classify_write_risk(tool, tainted=True, source="chat") == "high"
+        assert classify_write_risk(tool, tainted=False, source="email") == "high"
+    # Bulk deletes and anything outside the planner still ask
+    for tool in ("delete_many", "delete_project", "forget", "update_profile_settings"):
+        assert classify_write_risk(tool, tainted=False, source="chat") == "high"
 
 
 @pytest.mark.security

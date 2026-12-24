@@ -316,3 +316,35 @@ def chunk_briefing(briefing: dict[str, Any]) -> list[ChunkDraft]:
             occurred_at=str(briefing.get("created_at") or slot_date),
         )
     ]
+
+
+def chunk_note(note: dict[str, Any]) -> list[ChunkDraft]:
+    """Index a note's title, summary, and points so old ideas can be recalled (NOTE-04)."""
+    if note.get("deleted_at"):
+        return []
+    points = note.get("points")
+    lines = [str(note.get("summary") or "")]
+    lines += [f"- {p}" for p in points] if isinstance(points, list) else []
+    if not "".join(lines).strip():
+        lines = [str(note.get("transcript") or "")]
+    head = f"Note: {note.get('title') or 'Untitled'}"
+    chunks: list[str] = []
+    current = head
+    for line in lines:
+        if len(current) + len(line) > 1100 and current != head:
+            chunks.append(current)
+            current = head
+        current += f"\n{line}"
+    chunks.append(current)
+    return [
+        ChunkDraft(
+            source_type="note",
+            source_id=str(note["id"]),
+            chunk_no=i,
+            content=(text := _truncate_tokens(chunk)),
+            content_hash=compute_hash(text),
+            importance=3.6,
+            occurred_at=str(note.get("created_at") or ""),
+        )
+        for i, chunk in enumerate(chunks[:12])
+    ]

@@ -4,9 +4,10 @@ import { Platform } from 'react-native';
 import { apiBaseUrl } from '@/api/backend';
 import { supabase } from '@/api/supabase';
 
+/** Give the phone's voice service its own limited credential. It lasts 30 days and renews here. */
 export async function startVoiceSession(): Promise<string> {
   const { data } = await supabase.auth.getSession();
-  if (!data.session) throw new Error('Sign in again for hands-free answers.');
+  if (!data.session) throw new Error('Sign in again to talk to Jarvis.');
   if (!apiBaseUrl.startsWith('https://')) throw new Error('Connect a secure backend first.');
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 65000);
@@ -18,7 +19,7 @@ export async function startVoiceSession(): Promise<string> {
     });
     const result = await response.json().catch(() => null);
     if (!response.ok || typeof result?.token !== 'string' || !result.token) {
-      throw new Error('Could not start hands-free answers. Check your connection and sign-in.');
+      throw new Error('Could not connect to Jarvis. Check your connection and try again.');
     }
     return result.token;
   } finally { clearTimeout(timeout); }

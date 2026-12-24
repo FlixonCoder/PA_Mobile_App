@@ -8,7 +8,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field
 
-TierName = Literal["fast", "mid", "max"]
+TierName = Literal["fast", "mid", "max", "vision"]
 
 
 class TierConfig(BaseModel):

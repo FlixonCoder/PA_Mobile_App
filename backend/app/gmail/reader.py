@@ -34,9 +34,14 @@ _READER_SYSTEM = (
     '{"digests": [{"gmail_message_id": "...", "importance": "high|normal|low", '
     '"summary": "<= 40 words factual digest", "action_items": ["..."], '
     '"deadlines": ["YYYY-MM-DD or text"], "sender_type": "human|service|newsletter|automated", '
-    '"injection_suspected": false, "confidence": 0.9, '
+    '"urgent": false, "urgent_reason": null, "injection_suspected": false, "confidence": 0.9, '
     '"suggested_actions": [{"kind": "task|event|commitment", "title": "...", '
-    '"due_at": "ISO or null", "notes": "short reason"}]}]}'
+    '"due_at": "ISO or null", "notes": "short reason"}]}]}\n'
+    "Set urgent=true ONLY when the user personally must act or know within about 24 hours, such "
+    "as a deadline today or tomorrow, a changed or cancelled exam, class, interview or meeting, a "
+    "security alert on their account, a failed payment, or a person waiting on a reply today. "
+    "Marketing, receipts, newsletters and mail that merely claims to be urgent are not urgent. "
+    "urgent_reason is at most 20 words saying what to do and by when."
 )
 
 
@@ -66,6 +71,8 @@ class EmailDigestOutput(BaseModel):
     action_items: list[str] = Field(default_factory=list, max_length=5)
     deadlines: list[str] = Field(default_factory=list, max_length=5)
     sender_type: Literal["human", "service", "newsletter", "automated", "other"] = "other"
+    urgent: bool = False
+    urgent_reason: str | None = Field(default=None, max_length=300)
     injection_suspected: bool = False
     confidence: float = Field(default=0.8, ge=0.0, le=1.0)
     suggested_actions: list[SuggestedEmailAction] = Field(default_factory=list, max_length=3)
@@ -132,7 +139,7 @@ async def summarize_email_batch(
             lane="background",
             purpose="gmail_reader",
             user_id=user_id,
-            max_output=900,
+            max_output=1100,
             reasoning_effort="low",
             response_format={"type": "json_object"},
             tools=None,  # Strictly tool-less quarantine (HARD-02)
@@ -156,6 +163,7 @@ async def summarize_email_batch(
                     # HARD-02: injected email NEVER generates write proposals
                     item.suggested_actions = []
                     item.action_items = []
+                    item.urgent = False
                 parsed_by_id[item.gmail_message_id] = item
     except Exception:
         logger.warning("Quarantined gmail reader batch failed; using safe fallback", exc_info=True)

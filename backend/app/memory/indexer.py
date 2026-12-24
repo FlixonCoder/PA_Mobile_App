@@ -16,6 +16,7 @@ from app.db.repos.memory import (
     upsert_memory_chunk,
 )
 from app.db.repos.news import get_news_item_by_id
+from app.db.repos.notes import get_note
 from app.db.repos.planner import (
     get_event,
     get_fact_by_id,
@@ -33,6 +34,7 @@ from app.memory.chunker import (
     chunk_event,
     chunk_fact,
     chunk_news_item,
+    chunk_note,
     chunk_project_blocks,
     chunk_task,
 )
@@ -78,6 +80,9 @@ class IndexWorker:
         if source_type == "news":
             row = await get_news_item_by_id(user_id, self._db, source_id)
             return chunk_news_item(row) if row else []
+        if source_type == "note":
+            row = await get_note(user_id, self._db, source_id)
+            return chunk_note(row) if row else []
         if source_type == "briefing":
             row = await get_briefing_by_id(user_id, self._db, source_id)
             return chunk_briefing(row) if row else []

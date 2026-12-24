@@ -109,7 +109,7 @@ There is exactly one thread per user. Briefings, confirmations, email and news d
 | CHAT-11 | S | Regenerate last reply; copy message | — |
 | CHAT-12 | M | Long-press shows metadata: persona, tier/model, tokens | Visible to all users, hidden by default |
 | CHAT-13 | M | Replies reflect earlier conversation regardless of age (via MEM) | Golden-set recall target in MEM-05 |
-| CHAT-14 | C | Voice input (hold to talk) via Groq Whisper | Within free audio limits; falls back to text |
+| CHAT-14 | C | Voice input via Groq Whisper. Extended by §4.15 | Within free audio limits; falls back to text |
 
 ### 4.3 Personas (PERS)
 | ID | P | Requirement | Acceptance criteria |
@@ -266,6 +266,26 @@ There is exactly one thread per user. Briefings, confirmations, email and news d
 | SET-04 | M | Notification toggles |
 | SET-05 | M | Export all data (JSON); delete all data (typed confirmation) |
 | SET-06 | M | App-lock settings |
+
+### 4.15 Jarvis 2.0 (approved by the owner on 24 Dec 2026)
+| ID | P | Requirement |
+|---|---|---|
+| VOICE-01 | M | “Hey Jarvis” wakes the assistant on the phone, including across a room and with Indian English accents |
+| VOICE-02 | M | Spoken conversation: request in the same breath as the phrase, automatic end of speech, follow-ups without the phrase, interruption |
+| VOICE-03 | M | Unlocked, voice has the same calendar, task, health, focus, note, and mail abilities as chat |
+| VOICE-04 | M | Locked or unknown lock state: add only. Nothing stored is sent to the model, read out, changed, or deleted |
+| VOICE-05 | M | The voice credential is scoped, encrypted at rest, expires, and is revoked by signing out everywhere |
+| NOTE-01..04 | M | A spoken or typed ramble becomes a title, summary, points, and actions, checked against the transcript, which is always kept. Notes are searchable and recalled by memory |
+| NOT-05 | M | Reminders are exact alarms on the phone and need neither Firebase nor a connection. Day-only tasks ring at 09:00 |
+| MAIL-10 | M | Three mail checks a day at user-set times. Alert once, only for mail that needs action within about 24 hours, never for mail flagged as injected |
+| HLTH-01..05 | M | Food by text, voice, or photo with Indian dishes and units; water, exercise, sleep, weight, steps; targets that never fall below resting needs |
+| FOCUS-01..04 | M | Screen time per app, daily limits, focus sessions with a strict mode, quiet times, Reels and Shorts blocking, scrolling nudges. Rules are enforced on the phone |
+
+**Changes to earlier requirements**
+- **HARD-04, CHAT-06, TASK-09, CAL-05:** the owner's own create, update, complete, and single-delete requests for tasks and events apply at once with Undo. Deleting two or more items asks first. The taint rule and email rule are unchanged.
+- **CHAT-07:** Undo stays available on the action card and by saying “undo that”, not only for 60 seconds.
+- **HARD-08:** one exception, a meal photo of at most 1.5 MB. It is sent to the vision model and never stored.
+- **CAL-10 stands:** no Google Calendar.
 
 ---
 

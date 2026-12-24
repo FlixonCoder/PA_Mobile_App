@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -12,6 +13,19 @@ from app.llm.router import ToolsetName
 LOW_RISK_CREATE_TOOLS = frozenset(
     {"create_task", "create_event", "create_project", "append_to_project"}
 )
+DIRECT_TOOLS = LOW_RISK_CREATE_TOOLS | {
+    "update_task",
+    "complete_task",
+    "delete_task",
+    "restore_task",
+    "update_event",
+    "delete_event",
+    "log_food",
+    "log_health",
+    "delete_health_log",
+    "save_note",
+}
+SINGLE_DELETE_TOOLS = frozenset({"delete_task", "delete_event"})
 
 
 class DashboardOverviewArgs(BaseModel):
@@ -275,7 +289,76 @@ class WebSearchArgs(BaseModel):
     max_results: int = Field(default=3, ge=1, le=3)
 
 
+class DeleteManyArgs(BaseModel):
+    kind: Literal["task", "event"]
+    ids: list[str] = Field(min_length=1, max_length=50)
+
+
+class FoodItemArgs(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    quantity: float = Field(default=1, gt=0, le=3000)
+    unit: str = Field(default="", max_length=40)
+    kcal: float = Field(default=0, ge=0, le=5000)
+    protein_g: float = Field(default=0, ge=0, le=500)
+    carbs_g: float = Field(default=0, ge=0, le=1000)
+    fat_g: float = Field(default=0, ge=0, le=500)
+    fibre_g: float = Field(default=0, ge=0, le=200)
+
+
+class LogFoodArgs(BaseModel):
+    items: list[FoodItemArgs] = Field(min_length=1, max_length=15)
+    meal: Literal["breakfast", "lunch", "snack", "dinner"] | None = None
+    logged_at: str | None = None
+
+
+class LogHealthArgs(BaseModel):
+    kind: Literal["water", "exercise", "weight", "sleep", "steps"]
+    amount: float = Field(gt=0, le=150000)
+    title: str = Field(default="", max_length=120)
+    logged_at: str | None = None
+
+
+class HealthSummaryArgs(BaseModel):
+    days: int = Field(default=1, ge=1, le=30)
+
+
+class HealthLogIdArgs(BaseModel):
+    log_id: str = Field(min_length=1)
+
+
+class SaveNoteArgs(BaseModel):
+    text: str = Field(min_length=2, max_length=8000)
+
+
+class ListNotesArgs(BaseModel):
+    query: str | None = Field(default=None, max_length=120)
+    limit: int = Field(default=5, ge=1, le=10)
+
+
+class StartFocusArgs(BaseModel):
+    minutes: int = Field(ge=5, le=480)
+    strict: bool = False
+    label: str = Field(default="Focus", max_length=60)
+
+
+class SetAppLimitArgs(BaseModel):
+    app: str = Field(min_length=1, max_length=60)
+    minutes: int = Field(ge=0, le=1440)
+
+
 TOOL_ARG_MODELS: dict[str, type[BaseModel]] = {
+    "delete_many": DeleteManyArgs,
+    "undo_last_change": EmptyArgs,
+    "log_food": LogFoodArgs,
+    "log_health": LogHealthArgs,
+    "get_health_summary": HealthSummaryArgs,
+    "delete_health_log": HealthLogIdArgs,
+    "save_note": SaveNoteArgs,
+    "list_notes": ListNotesArgs,
+    "get_app_usage": EmptyArgs,
+    "start_focus": StartFocusArgs,
+    "stop_focus": EmptyArgs,
+    "set_app_limit": SetAppLimitArgs,
     "get_dashboard_overview": DashboardOverviewArgs,
     "list_tasks": ListTasksArgs,
     "get_task": TaskIdArgs,
@@ -315,8 +398,16 @@ TOOL_ARG_MODELS: dict[str, type[BaseModel]] = {
     "web_search": WebSearchArgs,
 }
 
+# Carried out by the phone, not the database. They only tighten or end the user's own rules.
+DEVICE_TOOLS = frozenset({"start_focus", "stop_focus", "set_app_limit"})
+
 WRITE_TOOLS = frozenset(
     {
+        "delete_many",
+        "log_food",
+        "log_health",
+        "delete_health_log",
+        "save_note",
         "create_task",
         "update_task",
         "complete_task",
@@ -342,6 +433,24 @@ WRITE_TOOLS = frozenset(
 )
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
+    "delete_many": "Delete several tasks or events at once. The user confirms first.",
+    "undo_last_change": "Undo your most recent change to tasks, events, notes, or health logs.",
+    "log_food": (
+        "Log what the user ate. Use Indian dish names and units (roti, katori, plate, glass, g). "
+        "Give your kcal and macro estimate for the whole amount of each item."
+    ),
+    "log_health": (
+        "Log water (ml; a glass is 250), exercise (minutes, with title), weight (kg), "
+        "sleep (minutes), or steps."
+    ),
+    "get_health_summary": "Food, water, exercise, sleep and weight totals against daily targets.",
+    "delete_health_log": "Delete one wrong health entry by log_id from get_health_summary.",
+    "save_note": "Save an idea or note. Pass everything the user said about it, not a summary.",
+    "list_notes": "Find saved notes and ideas, newest first.",
+    "get_app_usage": "Phone screen time, pickups, and minutes per app for recent days.",
+    "start_focus": "Block distracting apps on the phone for some minutes. strict cannot be ended.",
+    "stop_focus": "End the current focus session on the phone.",
+    "set_app_limit": "Set a daily limit in minutes for one phone app. 0 removes the limit.",
     "get_dashboard_overview": (
         "Fetch full user dashboard snapshot: profile/timezone, ALL projects (up to 50), "
         "tasks, upcoming events, and recent mail summary."
@@ -423,6 +532,8 @@ PLANNER_TOOLS = frozenset(
         "create_event",
         "update_event",
         "delete_event",
+        "delete_many",
+        "undo_last_change",
         "find_free_slots",
         "list_projects",
         "get_project",
@@ -438,6 +549,16 @@ PLANNER_TOOLS = frozenset(
 )
 INFO_TOOLS = frozenset(
     {
+        "log_food",
+        "log_health",
+        "get_health_summary",
+        "delete_health_log",
+        "save_note",
+        "list_notes",
+        "get_app_usage",
+        "start_focus",
+        "stop_focus",
+        "set_app_limit",
         "get_dashboard_overview",
         "list_memory_facts",
         "update_memory_fact",
@@ -455,6 +576,92 @@ INFO_TOOLS = frozenset(
         "web_search",
     }
 )
+
+
+# Small groups, so a request carries only the schemas it can use. All 49 at once take more than
+# half of the provider's per-minute token limit, which made longer requests fail.
+TOOL_GROUPS: dict[str, frozenset[str]] = {
+    "tasks": frozenset(
+        {
+            "list_tasks", "create_task", "update_task", "complete_task", "delete_task",
+            "restore_task", "delete_many", "undo_last_change",
+        }
+    ),
+    "calendar": frozenset(
+        {
+            "list_events", "create_event", "update_event", "delete_event", "find_free_slots",
+            "delete_many", "undo_last_change",
+        }
+    ),
+    "projects": frozenset(
+        {
+            "list_projects", "get_project", "create_project", "update_project", "delete_project",
+            "append_to_project", "update_project_block", "delete_project_block", "list_tasks",
+            "create_task",
+        }
+    ),
+    "health": frozenset(
+        {
+            "log_food", "log_health", "get_health_summary", "delete_health_log",
+            "undo_last_change",
+        }
+    ),
+    "focus": frozenset({"get_app_usage", "start_focus", "stop_focus", "set_app_limit"}),
+    "notes": frozenset({"save_note", "list_notes", "undo_last_change"}),
+    "mail": frozenset({"get_email_digest", "read_email", "create_task", "create_event"}),
+    "news": frozenset(
+        {
+            "get_news", "list_news_sources", "add_news_source", "toggle_news_source",
+            "delete_news_source",
+        }
+    ),
+    "memory": frozenset(
+        {"search_memory", "remember", "forget", "list_memory_facts", "update_memory_fact"}
+    ),
+    "settings": frozenset({"get_profile_settings", "update_profile_settings"}),
+    "web": frozenset({"web_search"}),
+}  # fmt: skip
+_GROUP_WORDS: dict[str, str] = {
+    "tasks": r"tasks?|to-?dos?|remind(?:er|ers)?|deadlines?|due|commitments?|promised|finish(?:ed)?"
+    r"|done|complete[d]?|assignments?|priorit\w+|undo|pending",
+    "calendar": r"calendars?|schedules?|scheduled|events?|meetings?|appointments?|class(?:es)?|"
+    r"free|busy|slots?|resched\w+|move|postpone|cancel|book|block|plan|today|tomorrow|tonight|"
+    r"week|monday|tuesday|wednesday|thursday|friday|saturday|sunday|undo|day",
+    "projects": r"projects?|blockers?|milestones?|roadmap",
+    "health": r"ate|eat|eaten|eating|food|meals?|breakfast|lunch|dinner|snack\w*|calories?|kcal|"
+    r"protein|carbs?|macros?|water|drank|drink|glass(?:es)?|litres?|ml|workouts?|exercis\w+|gym|"
+    r"ran|run|walk\w*|steps|yoga|weigh\w*|kgs?|slept|sleep|diet|nutrition|health",
+    "focus": r"focus|distract\w*|screen ?time|scroll\w*|doom\w*|app usage|usage|instagram|"
+    r"youtube|reels|shorts|phone|limit|pickups?|procrastinat\w*|block",
+    "notes": r"notes?|ideas?|jot|brain ?dump|wrote down|save this",
+    "mail": r"mails?|emails?|inbox|gmail",
+    "news": r"news|headlines?",
+    "memory": r"remember|forget|memory|facts?|you know about me|told you",
+    "settings": r"settings?|timezone|quiet hours",
+    "web": r"search|google|look up|web|online|latest|price of|who won|weather",
+}
+_GROUP_RES = {name: re.compile(rf"\b(?:{words})\b", re.I) for name, words in _GROUP_WORDS.items()}
+
+# A locked phone may be held by anyone, so it can add things but never read out, change,
+# or delete them (VOICE-04). None of these tools returns stored data.
+LOCKED_TOOLS = frozenset(
+    {
+        "create_task", "create_event", "log_food", "log_health", "save_note", "start_focus",
+        "web_search",
+    }
+)  # fmt: skip
+
+
+def select_tool_names(text: str, previous: str = "", *, max_groups: int = 3) -> frozenset[str]:
+    """Pick the tool groups a request mentions. A bare follow-up uses the previous message."""
+    counts = {name: len(rx.findall(text)) for name, rx in _GROUP_RES.items()}
+    if not any(counts.values()):
+        counts = {name: len(rx.findall(previous)) for name, rx in _GROUP_RES.items()}
+    ranked = sorted((n for n, c in counts.items() if c), key=lambda n: -counts[n])[:max_groups]
+    names: frozenset[str] = frozenset()
+    for group in ranked or ["tasks", "calendar"]:
+        names |= TOOL_GROUPS[group]
+    return names
 
 
 def _clean_schema_node(node: dict[str, Any]) -> dict[str, Any]:
@@ -540,8 +747,10 @@ def allowed_tool_names(toolset: ToolsetName) -> frozenset[str]:
     return _FOCUSED_TOOLS.get(toolset, frozenset())
 
 
-def get_openai_tools(toolset: ToolsetName) -> list[dict[str, Any]]:
-    names = sorted(allowed_tool_names(toolset))
+def get_openai_tools(
+    toolset: ToolsetName, names_override: frozenset[str] | None = None
+) -> list[dict[str, Any]]:
+    names = sorted(allowed_tool_names(toolset) if names_override is None else names_override)
     specs: list[dict[str, Any]] = []
     for name in names:
         model_cls = TOOL_ARG_MODELS[name]
@@ -568,15 +777,17 @@ def classify_write_risk(
     tainted: bool,
     source: str = "chat",
 ) -> Literal["low", "high"]:
-    """Write gating policy (HARD-04):
+    """Write gating policy (HARD-04, revised 24 Dec 2026 at the owner's request):
     - Tainted turns (untrusted content in context) ALWAYS require Confirm ('high').
     - Email-derived writes ALWAYS require Confirm ('high').
-    - Deletes, updates, completions, remember/forget ALWAYS require Confirm ('high').
-    - Only untainted chat low-risk creates (task, event, append project note) are 'low'.
+    - The user's own calendar, task, note, and health requests apply at once, with Undo.
+    - delete_many ALWAYS requires Confirm. run_tool_loop also escalates two or more single
+      deletes in one turn, so a bulk delete cannot be split up to avoid the question.
+    - Project deletes, memory, news source, and settings changes still require Confirm.
     """
     if tainted or source != "chat":
         return "high"
-    if tool_name in LOW_RISK_CREATE_TOOLS:
+    if tool_name in DIRECT_TOOLS:
         return "low"
     return "high"
 

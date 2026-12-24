@@ -40,6 +40,10 @@ import { SafeMarkdown } from '@/components/SafeMarkdown';
 import { SourcesCard } from '@/components/SourcesCard';
 import { Signal, Wordmark } from '@/components/Signal';
 import { useVoice } from '@/features/chat/useVoice';
+import { ConversationPanel } from '@/features/voice/ConversationPanel';
+import { VoiceSettings } from '@/features/voice/VoiceSettings';
+import { useConversation } from '@/features/voice/useConversation';
+import { nativeVoice } from '@/lib/nativeVoice';
 import { Welcome, prompts } from '@/features/chat/Welcome';
 import { ScreenShell } from '@/components/ui/ScreenShell';
 import {
@@ -148,6 +152,8 @@ export default function ChatScreen() {
   const [voiceSettings, setVoiceSettings] = useState(false);
   const voice = useVoice(inputText, setInputText);
   const { readReply } = voice;
+  const jarvis = useConversation();
+  const talking = jarvis.talking && voice.mode === 'idle';
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [owner, setOwner] = useState('');
   const [replyId, setReplyId] = useState('');
@@ -200,6 +206,8 @@ export default function ChatScreen() {
       queryClient.invalidateQueries({ queryKey: ['projects'] }),
       queryClient.invalidateQueries({ queryKey: ['memory_facts'] }),
       queryClient.invalidateQueries({ queryKey: ['profile'] }),
+      queryClient.invalidateQueries({ queryKey: ['notes'] }),
+      queryClient.invalidateQueries({ queryKey: ['health'] }),
     ]);
   }, [queryClient]);
 
@@ -262,6 +270,23 @@ export default function ChatScreen() {
               }
             },
             onCard: (card) => {
+              if (card.type === 'device') {
+                // Jarvis asked this phone to do something. Say so if it could not.
+                const request = JSON.stringify({ command: card.command, ...card.args });
+                if (!nativeVoice) showToast({ message: 'Open tabs on your phone to use Focus.' });
+                else {
+                  void nativeVoice.runCommand(request).then((problem) => {
+                    if (problem) showToast({ message: problem });
+                    void queryClient.invalidateQueries({ queryKey: ['focus'] });
+                  });
+                }
+                return;
+              }
+              if (card.type === 'undo') {
+                showToast({ message: `Undone: ${card.summary}` });
+                invalidateDashboardCaches();
+                return;
+              }
               setStreamingCards((prev) => [...prev, card]);
             },
             onDone: (done) => {
@@ -285,7 +310,7 @@ export default function ChatScreen() {
           void queryClient.invalidateQueries({ queryKey: CHAT_MESSAGES_KEY });
         } else {
           setOutbox(await updateOutbox(owner, item.client_msg_id, { ...item, status: 'failed' }));
-          showToast({ message: err instanceof Error ? err.message : 'Could not reach Tabs.' });
+          showToast({ message: err instanceof Error ? err.message : 'Could not reach the server.' });
         }
       } finally {
         abortCtrlRef.current = null;
@@ -342,7 +367,7 @@ export default function ChatScreen() {
       setOutbox(await updateOutbox(owner, item.client_msg_id, item));
       if (!overrideText) setInputText(current => current === inputText ? '' : current);
       if (backendStatus === 'warming' || backendStatus === 'offline') {
-        showToast({ message: 'Queued. Tabs will send this when connected.' });
+        showToast({ message: 'Queued. This will send when connected.' });
       }
     } catch {
       showToast({ message: 'Could not save this message. Please try again.' });
@@ -449,11 +474,11 @@ export default function ChatScreen() {
           <View style={[styles.statusDot, { backgroundColor: status.color }]} accessibilityLabel={status.label} />
         </View>
         <View style={styles.controls}>
-          {voice.available && (
-            <Pressable accessibilityRole="button" accessibilityLabel="Hey Tabs voice settings"
+          {jarvis.available && (
+            <Pressable accessibilityRole="button" accessibilityLabel="Hey Jarvis settings"
               style={styles.tool} onPress={() => setVoiceSettings(true)} disabled={voice.mode !== 'idle'}>
-              <Ionicons name={voice.wake === 'off' ? 'radio-outline' : 'radio'} size={21}
-                color={voice.wake === 'off' ? colors.textSecondary : colors.accent} />
+              <Ionicons name={jarvis.auto ? 'radio' : 'radio-outline'} size={21}
+                color={jarvis.auto ? colors.accent : colors.textSecondary} />
             </Pressable>
           )}
           <Pressable accessibilityRole="switch" accessibilityState={{ checked: voice.autoRead }}
@@ -470,15 +495,12 @@ export default function ChatScreen() {
         </View>
       </View>
 
-      {(voice.connecting || voice.wake === 'loading' || voice.wake === 'thinking' || voice.wake === 'speaking') && (
-        <Pressable style={styles.noticeBar} onPress={() => setVoiceSettings(true)}>
-          <Ionicons name="radio" size={16} color={colors.accent} />
-          <Text style={styles.noticeText} accessibilityLiveRegion="polite">
-            {voice.wake === 'thinking' ? 'Hey Tabs · Thinking…' : voice.wake === 'speaking'
-              ? 'Hey Tabs · Speaking…' : 'Starting Hey Tabs · Keep the app open'}
-          </Text>
-        </Pressable>
-      )}
+      {jarvis.connecting || jarvis.wake === 'loading' ? (
+        <View style={styles.noticeBar}>
+          <ActivityIndicator size="small" color={colors.accent} />
+          <Text style={styles.noticeText} accessibilityLiveRegion="polite">Getting Jarvis ready…</Text>
+        </View>
+      ) : null}
 
       {backendStatus === 'offline' || backendStatus === 'degraded' ? (
         <Pressable style={styles.noticeBar} onPress={() => setBackendStatus('warming')}>
@@ -489,7 +511,7 @@ export default function ChatScreen() {
         <View style={styles.noticeBar}>
           <ActivityIndicator size="small" color={colors.warning} />
           <Text style={styles.noticeText}>
-            Waking Tabs. You can still use your planner.
+            Waking the server. You can still use your planner.
           </Text>
         </View>
       ) : null}
@@ -509,7 +531,7 @@ export default function ChatScreen() {
         keyboardVerticalOffset={Platform.OS === 'ios' ? 60 : 0}
       >
         <FlatList
-          style={voice.mode !== 'idle' && styles.hidden}
+          style={(voice.mode !== 'idle' || talking) && styles.hidden}
           inverted={listRows.length > 0}
           keyboardShouldPersistTaps="handled"
           data={listRows}
@@ -526,15 +548,15 @@ export default function ChatScreen() {
               <ActivityIndicator style={styles.loader} color={colors.accent} />
             ) : undefined
           }
-          ListEmptyComponent={!isLoading && voice.mode === 'idle'
-            ? <Welcome send={handleSend} listen={voice.start} /> : undefined}
+          ListEmptyComponent={!isLoading && voice.mode === 'idle' && !talking
+            ? <Welcome send={handleSend} listen={jarvis.available ? jarvis.talk : voice.start} /> : undefined}
           renderItem={({ item }) => {
             if (item.kind === 'streaming') {
               return (
                 <View style={styles.assistantTurn}>
                   <View style={styles.assistantHeader}>
                     <Text style={styles.roleTag}>
-                      tabs{item.persona !== 'assistant' ? ' · ' + PERSONA_LABEL_MAP[item.persona] : ''}
+                      Jarvis{item.persona !== 'assistant' ? ' · ' + PERSONA_LABEL_MAP[item.persona] : ''}
                     </Text>
                   </View>
                   <SafeMarkdown content={item.content} />
@@ -605,7 +627,7 @@ export default function ChatScreen() {
               >
                 <View style={styles.assistantHeader}>
                   <Text style={styles.roleTag}>
-                    tabs{m.persona && m.persona !== 'assistant' ? ' · ' + PERSONA_LABEL_MAP[m.persona] : ''}
+                    Jarvis{m.persona && m.persona !== 'assistant' ? ' · ' + PERSONA_LABEL_MAP[m.persona] : ''}
                   </Text>
                   {m.status === 'complete' && !!m.content && (
                     <Pressable accessibilityRole="button" hitSlop={9}
@@ -659,29 +681,7 @@ export default function ChatScreen() {
           </View>
         ) : null}
 
-        {(voice.wake === 'ready' || voice.wake === 'command') && voice.mode === 'idle' && (
-          <View style={styles.wakeDraft}>
-            <Text style={styles.personaOptTitle} accessibilityLiveRegion="polite">
-              {voice.wake === 'ready' ? 'Voice draft ready' : 'Hey Tabs · Listening…'}
-            </Text>
-            <Text style={styles.metaItem}>
-              {voice.wake === 'ready' ? 'Transcribe with Groq or discard. Expires in 5 minutes.'
-                : voice.automatic ? 'Pause to send automatically and hear the answer.'
-                : 'Pause when you’ve finished speaking.'}
-            </Text>
-            <View style={styles.controls}>
-              <Pressable style={styles.cancel} onPress={() => void voice.finish(true, true)}>
-                <Text style={styles.personaTriggerText}>Discard</Text>
-              </Pressable>
-              {voice.wake === 'ready' && (
-                <Pressable style={styles.finish} onPress={() => void voice.finish(false, true)}>
-                  <Text style={styles.primaryModalBtnText}>Transcribe</Text>
-                </Pressable>
-              )}
-            </View>
-          </View>
-        )}
-        {voice.mode !== 'idle' ? (
+        {talking ? <ConversationPanel voice={jarvis} /> : voice.mode !== 'idle' ? (
           <ScrollView contentContainerStyle={styles.voicePanel}>
             <Signal size={Math.min(width * 0.92, height * 0.46, 440)} listening={voice.mode === 'listening'} />
             <Text style={styles.voiceTitle} accessibilityLiveRegion="polite">
@@ -729,7 +729,7 @@ export default function ChatScreen() {
               </Pressable>
               <TextInput
                 style={styles.input} value={inputText} onChangeText={setInputText}
-                accessibilityLabel="Message tabs" placeholder="Ask tabs anything"
+                accessibilityLabel="Message Jarvis" placeholder="Ask Jarvis anything"
                 placeholderTextColor={colors.textMuted} multiline maxLength={4000}
                 numberOfLines={Platform.OS === 'web' ? Math.min(4, inputText.split('\n').length) : undefined}
               />
@@ -739,9 +739,16 @@ export default function ChatScreen() {
                 </Pressable>
               ) : (
                 <>
-                  <Pressable accessibilityLabel="Start voice input" accessibilityRole="button" onPress={voice.start}
+                  {jarvis.available && !inputText.trim() && (
+                    <Pressable accessibilityLabel="Dictate a message" accessibilityRole="button"
+                      style={styles.tool} onPress={voice.start}>
+                      <Ionicons name="mic-outline" size={21} color={colors.textSecondary} />
+                    </Pressable>
+                  )}
+                  <Pressable accessibilityLabel={jarvis.available && !inputText.trim() ? 'Talk to Jarvis' : 'Start voice input'} accessibilityRole="button"
+                    onPress={jarvis.available && !inputText.trim() ? jarvis.talk : voice.start}
                     style={inputText.trim() ? styles.tool : styles.sendBtn}>
-                    <Ionicons name="mic" size={21} color={inputText.trim() ? colors.accent : colors.ctaText} />
+                    <Ionicons name={jarvis.available && !inputText.trim() ? 'pulse' : 'mic'} size={21} color={inputText.trim() ? colors.accent : colors.ctaText} />
                   </Pressable>
                   {!!inputText.trim() && (
                     <Pressable style={styles.sendBtn} onPress={() => void handleSend()}
@@ -756,75 +763,7 @@ export default function ChatScreen() {
         )}
       </KeyboardAvoidingView>
 
-      <Modal visible={voiceSettings} transparent animationType="fade" onRequestClose={() => setVoiceSettings(false)}>
-        <Pressable style={styles.backdrop} onPress={() => setVoiceSettings(false)}>
-          <Pressable style={styles.modalCard} onPress={() => {}}>
-            <View style={styles.controls}>
-              <Ionicons name="radio" size={22} color={colors.accent} />
-              <Text style={[styles.modalTitle, styles.flex]}>Hey Tabs</Text>
-              <Pressable onPress={() => setVoiceSettings(false)} hitSlop={12} accessibilityLabel="Close">
-                <Ionicons name="close" size={22} color={colors.textSecondary} />
-              </Pressable>
-            </View>
-            <ScrollView style={{ maxHeight: height * 0.68 }} contentContainerStyle={{ gap: 14 }}>
-              <View style={styles.personaOpt}>
-                <Pressable accessibilityLabel="Preview voice"
-                  onPress={() => voice.speaking === 'preview' ? voice.silence() : voice.preview()}>
-                  <Ionicons name={voice.speaking === 'preview' ? 'stop-circle' : 'play-circle'} color={colors.accent} size={34} />
-                </Pressable>
-                <View style={styles.flex}>
-                  <Text style={styles.personaOptTitle}>{voice.voiceName}</Text>
-                  <Text style={styles.personaOptDesc}>Android voice · Preview</Text>
-                </View>
-                {voice.voiceCount > 1 && ([-1, 1] as const).map(step => (
-                  <Pressable key={step} accessibilityLabel={step === 1 ? 'Next voice' : 'Previous voice'}
-                    onPress={() => voice.cycleVoice(step)} hitSlop={8}>
-                    <Ionicons name={step === 1 ? 'chevron-forward' : 'chevron-back'} color={colors.accent} size={21} />
-                  </Pressable>
-                ))}
-              </View>
-              <Text style={styles.voiceDescription}>
-                Say “Hey Tabs”, wait for the beep and ask a question. Pause to finish. The mic stays active while locked and uses extra battery.
-              </Text>
-              <Text style={styles.personaOptTitle}>Hands-free answers</Text>
-              <Text style={styles.voiceDescription}>
-                Anyone nearby can trigger Tabs. After the beep, up to 15 seconds of audio go to Groq automatically. Answers play aloud, even while locked. This mode has no access to private history or actions.
-              </Text>
-              <Text style={styles.personaOptDesc}>
-                Runs for up to 24 hours. Stop from the notification at any time.
-              </Text>
-              {voice.wake === 'off' && !voice.connecting ? (
-                <>
-                  <Pressable style={styles.primaryModalBtn} onPress={() => {
-                    voice.silence();
-                    setVoiceSettings(false);
-                    void voice.toggleWake(true);
-                  }}>
-                    <Text style={styles.primaryModalBtnText}>Enable hands-free answers</Text>
-                  </Pressable>
-                  <Pressable style={styles.secondaryModalBtn} onPress={() => {
-                    voice.silence();
-                    setVoiceSettings(false);
-                    void voice.toggleWake(false);
-                  }}>
-                    <Text style={styles.secondaryModalBtnText}>Use draft review instead</Text>
-                  </Pressable>
-                </>
-              ) : (
-                <Pressable style={styles.primaryModalBtn} onPress={() => {
-                  voice.silence();
-                  setVoiceSettings(false);
-                  void voice.toggleWake();
-                }}>
-                  <Text style={styles.primaryModalBtnText}>
-                    {voice.connecting ? 'Cancel setup' : voice.automatic ? 'Stop hands-free answers' : 'Stop Hey Tabs'}
-                  </Text>
-                </Pressable>
-              )}
-            </ScrollView>
-          </Pressable>
-        </Pressable>
-      </Modal>
+      <VoiceSettings visible={voiceSettings} close={() => setVoiceSettings(false)} jarvis={jarvis} voice={voice} />
 
       {/* Persona Picker Modal */}
       <Modal
@@ -1023,10 +962,8 @@ const styles = StyleSheet.create({
   tool: { width: 40, height: 42, alignItems: 'center', justifyContent: 'center' },
   shortcuts: { gap: 8, paddingBottom: 12 },
   hidden: { display: 'none' },
-  wakeDraft: { padding: 16, gap: 10, backgroundColor: colors.surface, alignItems: 'center' },
   meter: { marginTop: 14, width: 148, height: 5, borderRadius: 4, overflow: 'hidden', backgroundColor: colors.surfaceElevated },
   meterFill: { height: 5, borderRadius: 4, backgroundColor: colors.accent },
-  voiceDescription: { color: colors.textSecondary, fontSize: 14, lineHeight: 21 },
   voicePanel: { flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 20, backgroundColor: colors.bg },
   voiceTitle: { marginTop: 10, color: colors.text, fontFamily: 'SpaceGrotesk', fontSize: 22, letterSpacing: -0.6 },
   voiceHint: { fontSize: 13, color: colors.textSecondary, textAlign: 'center', marginTop: 12, marginBottom: 28 },

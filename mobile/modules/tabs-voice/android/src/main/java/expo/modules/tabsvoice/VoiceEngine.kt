@@ -1,10 +1,15 @@
 package expo.modules.tabsvoice
 
+import android.app.KeyguardManager
 import android.content.Context
 import android.media.*
+import android.media.audiofx.AcousticEchoCanceler
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock.elapsedRealtime
-import com.k2fsa.sherpa.onnx.*
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -12,63 +17,119 @@ import java.nio.ByteOrder
 import java.util.concurrent.Executors
 import kotlin.math.abs
 
-// Both paths share one recorder. Only speech after the wake cue, or an explicit
-// mic tap, can enter a draft. Only an explicitly enabled hands-free session may upload automatically.
+/**
+ * One recorder, one worker thread, one state machine.
+ *
+ *   armed → command → thinking → speaking → command (follow-up, no wake phrase) → armed
+ *                 ↘ note → saving → speaking
+ *
+ * Audio leaves the phone only after the wake phrase or a tap, and only while a state above says so.
+ */
 internal object VoiceEngine {
     private const val RATE = 16000
-    private const val FRAME = 640 // 40 ms
+    private const val FRAME = WakeWord.FRAME // 80 ms
     private const val MANUAL_LIMIT = RATE * 45
-    private val worker = Executors.newSingleThreadExecutor()
+    private const val PREROLL = 20 // 1.6 s, so "Hey Jarvis, what's next?" needs no pause
+    private const val PIECE = 250 // 20 s of a note, then split at the next pause
+    private const val PIECE_MAX = 525 // 42 s
+    private const val NOTE_MAX = 7500 // 10 min
+    private val recorder = Executors.newSingleThreadExecutor()
+    private val network = Executors.newFixedThreadPool(2)
     private var running = false
-    private var handsFree: HandsFree? = null
-    private var sessionEnds = 0L
-    private var suppressUntil = 0L
-    val automatic: Boolean get() = synchronized(this) { handsFree != null }
-    @Volatile private var pending: HandsFree? = null
+    private var session: Session? = null
+    private var once: String? = null
     private var manual = false
     private var manualDeadline = 0L
     private var clip = ByteArrayOutputStream()
-    private var expires = 0L
+    private var ends = Endpointer(1, 1, 1)
+    private var viaWake = false
+    private var note: NoteTaker? = null
+    private var pieceFrames = 0
+    private var pieceVoiced = false
     private var error = ""
+    private var heard = ""
+    private var answer = ""
+    private var suppressUntil = 0L
+    private var hushed = false // The user, not a fault, ended the speech.
+    private var focus: AudioFocusRequest? = null
+    @Volatile var listening = false // Stay armed for the wake phrase between requests.
+        private set
     @Volatile var wake = "off"
         private set
     @Volatile var muted = false
+    @Volatile var sensitivity = 1
     @Volatile var level = 0
         private set
 
     @Synchronized fun status(): Map<String, Any> {
-        val state = mapOf("wake" to wake, "error" to error, "level" to level, "manual" to manual, "auto" to (handsFree != null))
+        val state = mapOf(
+            "wake" to wake, "error" to error, "level" to level, "manual" to manual,
+            "auto" to listening, "heard" to heard, "answer" to answer,
+        )
         error = ""
         return state
     }
 
-    @Synchronized fun configure(base: String, token: String) {
-        check(wake == "off" && !manual)
-        pending = if (token.isEmpty()) null else HandsFree(base, token)
-    }
-
-    @Synchronized fun enable(context: Context) {
-        if (wake != "off" || manual) return
+    /** `mode` is wake, talk, or note. Talk and note start at once and work with listening off. */
+    @Synchronized fun enable(context: Context, mode: String) {
+        if (manual) return
         error = ""
-        handsFree = pending
-        pending = null
-        sessionEnds = elapsedRealtime() + 86400000
-        wake = "loading"
+        val live = Session.load(context)
+        if (live == null) { error = "Open tabs and turn on Hey Jarvis again."; return }
+        if (mode == "wake") listening = true
+        if (wake == "off") {
+            session = live
+            once = if (mode == "wake") null else mode
+            wake = "loading"
+        } else if (wake == "loading") {
+            if (mode != "wake") once = mode
+        } else if (mode != "wake" && wake in listOf("armed", "speaking", "command")) {
+            TabsSpeaker.stop(true)
+            begin(context, mode, false)
+        }
         ensureWorker(context)
     }
 
     @Synchronized fun disable(all: Boolean = false) {
         wake = "off"
-        pending = null
-        handsFree?.cancel()
-        handsFree = null
+        listening = false
+        once = null
+        session?.cancel()
+        session = null
+        // Finish, rather than drop, an idea that was being dictated.
+        note?.let { taker ->
+            if (clip.size() > RATE) taker.add(wav(clip.toByteArray()))
+            taker.leave()
+        }
+        note = null
         TabsSpeaker.stop(true)
         if (all) manual = false
         if (!manual) clear()
     }
 
+    /** The Done button: stop listening now and act on what was said so far. */
+    @Synchronized fun finishNow(context: Context) {
+        if (wake == "command") { if (clip.size() > RATE) ask(context) else rest() }
+        else if (wake == "note") endNote(context)
+        else if (wake == "speaking") { hushed = true; TabsSpeaker.stop(true) }
+    }
+
+    /** Drop this turn. A note in progress is thrown away because the user asked for that. */
+    @Synchronized fun cancelTurn() {
+        if (wake !in listOf("command", "speaking", "note", "thinking")) return
+        note?.discard()
+        note = null
+        rest()
+        TabsSpeaker.stop(true)
+    }
+
+    /** Use a renewed credential without interrupting anything. */
+    @Synchronized fun refresh(context: Context) {
+        if (wake == "armed") session = Session.load(context) ?: session
+    }
+
     @Synchronized fun start(context: Context) {
-        check(!manual && wake in listOf("off", "armed")) { "Finish your current voice draft first." }
+        check(!manual && wake in listOf("off", "armed")) { "Finish talking to Jarvis first." }
         error = ""
         clear()
         manualDeadline = elapsedRealtime() + 50000
@@ -76,26 +137,17 @@ internal object VoiceEngine {
         ensureWorker(context)
     }
 
-    private fun clear() {
-        level = 0
-        clip = ByteArrayOutputStream()
-    }
+    private fun clear() { level = 0; clip = ByteArrayOutputStream() }
 
-    @Synchronized fun take(fromWake: Boolean, cancel: Boolean): ByteArray? {
-        if (fromWake) {
-            if (wake != "ready" && !(cancel && wake == "command")) return null
-            wake = "armed"
-        } else {
-            if (!manual) return null
-            manual = false
-        }
-        val bytes = if (!cancel) clip.toByteArray() else null
+    @Synchronized fun takeManual(cancel: Boolean): ByteArray? {
+        if (!manual) return null
+        manual = false
+        val bytes = if (cancel) null else clip.toByteArray()
         clear()
         return bytes
     }
 
     private fun wav(bytes: ByteArray): ByteArray {
-        check(bytes.size >= RATE / 2) { "Speak for a moment before tapping Finish." }
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()); putInt(bytes.size + 36); put("WAVEfmt ".toByteArray())
             putInt(16); putShort(1); putShort(1); putInt(RATE); putInt(RATE * 2)
@@ -105,52 +157,155 @@ internal object VoiceEngine {
     }
 
     fun save(context: Context, bytes: ByteArray): String {
-        val data = wav(bytes)
+        check(bytes.size >= RATE / 2) { "Speak for a moment before tapping Finish." }
         val file = File.createTempFile("tabs-voice-", ".wav", context.cacheDir)
-        file.writeBytes(data)
+        file.writeBytes(wav(bytes))
         return Uri.fromFile(file).toString()
     }
 
-    private fun ask(context: Context, session: HandsFree) {
-        wake = "thinking"
-        val data = wav(clip.toByteArray())
+    // ---- State changes. Call these only while holding the lock.
+
+    private fun begin(context: Context, kind: String, fromWake: Boolean, followUp: Boolean = false) {
         clear()
-        session.ask(data) { answer, expired ->
+        viaWake = fromWake
+        if (kind == "note") {
+            if (note == null) note = NoteTaker(context, session ?: return, "")
+            pieceFrames = 0
+            pieceVoiced = false
+            ends = Endpointer(startWithin = 125, endAfter = 45, maxFrames = NOTE_MAX) // 10 s, 3.6 s
+            wake = "note"
+        } else {
+            ends = if (followUp) Endpointer(startWithin = 75, endAfter = 11, maxFrames = 500)
+                else Endpointer(startWithin = 75, endAfter = 11, maxFrames = 500, skip = if (fromWake) 3 else 0)
+            wake = "command"
+        }
+        duck(context, true)
+    }
+
+    /** Back to waiting for the wake phrase, or off if it was a single tap-to-talk. */
+    private fun rest() {
+        clear()
+        if (wake == "off") return
+        wake = if (listening) "armed" else "off"
+        suppressUntil = elapsedRealtime() + 300
+    }
+
+    private fun endNote(context: Context) {
+        val taker = note ?: return rest()
+        if (pieceVoiced && clip.size() > RATE / 2) taker.add(wav(clip.toByteArray()))
+        clear()
+        note = null
+        wake = "saving"
+        taker.finish { text -> synchronized(this) { if (wake == "saving") say(context, text, false) } }
+    }
+
+    private fun ask(context: Context) {
+        val live = session ?: return rest()
+        val data = wav(clip.toByteArray())
+        val state = deviceState(context)
+        clear()
+        wake = "thinking"
+        network.execute {
+            val reply = live.post("/v1/chat/hands-free", "audio/wav", data, state)
             synchronized(this) {
-                if (handsFree !== session || wake != "thinking") return@synchronized
-                if (answer.isBlank()) {
-                    wake = "armed"
-                    return@synchronized
-                }
-                wake = "speaking"
-                TabsSpeaker.speak(context, answer, true) { ok ->
-                    synchronized(this) {
-                        if (handsFree === session && wake == "speaking") {
-                            if (!ok) error = "Check the speech engine in Android settings."
-                            suppressUntil = elapsedRealtime() + 400
-                            if (expired) disable() else wake = "armed"
-                        }
-                    }
-                }
+                if (session !== live || wake != "thinking") return@synchronized
+                handle(context, reply)
             }
         }
     }
 
+    private fun handle(context: Context, reply: Session.Reply) {
+        val json = reply.json
+        heard = json.optString("heard")
+        when (reply.code) {
+            200 -> {
+                json.optJSONArray("reminders")?.let { Alarms.replace(context, it) }
+                var text = json.optString("answer")
+                val commands = json.optJSONArray("commands") ?: JSONArray()
+                for (i in 0 until commands.length()) {
+                    FocusStore.command(context, commands.getJSONObject(i))?.let { text = it }
+                }
+                if (json.optString("mode") == "note") {
+                    note = NoteTaker(context, session ?: return rest(), json.optString("text"))
+                    say(context, text, true, "note")
+                } else if (text.isBlank()) rest()
+                else say(context, text, json.optBoolean("listen"))
+            }
+            401 -> {
+                Session.clear(context)
+                say(context, "Your voice session has expired. Please open tabs to turn me back on.", false)
+                listening = false
+            }
+            422 -> if (viaWake) say(context, "Sorry, I missed that.", true) else rest()
+            429 -> say(context, "I'm being asked too much at once. Give me a minute.", false)
+            0 -> say(context, "I can't reach the server. Please check your connection.", false)
+            else -> say(context, "Something went wrong on my side. Please try again.", false)
+        }
+    }
+
+    private fun say(context: Context, text: String, listen: Boolean, next: String = "command") {
+        answer = text
+        hushed = false
+        wake = "speaking"
+        val turn = session
+        TabsSpeaker.speak(context, text, true) { ok ->
+            synchronized(this) {
+                if (session !== turn || wake != "speaking") return@synchronized
+                if (!ok && !hushed) error = "Speech stopped. Check the speech engine in Android settings."
+                if (listen) begin(context, next, false, followUp = true) else rest()
+            }
+        }
+    }
+
+    private fun deviceState(context: Context): String {
+        val locked = context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        val json = JSONObject().put("locked", locked).put("wake", viaWake)
+        if (!locked) {
+            runCatching { UsageReader.today(context) }.getOrNull()?.let { day ->
+                json.put("screen_min", day.screenMin).put("pickups", day.pickups)
+                json.put("apps", JSONArray(day.apps.take(6).map {
+                    JSONObject().put("app", it.label.take(60)).put("minutes", it.minutes)
+                }))
+            }
+            FocusStore.describe(context)?.let { json.put("focus", it) }
+        }
+        return Base64.encodeToString(json.toString().toByteArray(), Base64.NO_WRAP)
+    }
+
+    /** Turn music down while listening and speaking, then give it back. */
+    private fun duck(context: Context, on: Boolean) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val audio = context.getSystemService(AudioManager::class.java)
+        if (on && focus == null) {
+            focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                .build().also { audio.requestAudioFocus(it) }
+        } else if (!on) {
+            focus?.let { audio.abandonAudioFocusRequest(it) }
+            focus = null
+        }
+    }
+
+    // ---- The recorder thread.
+
     private fun ensureWorker(context: Context) {
         if (running) return
         running = true
-        worker.execute {
+        recorder.execute {
             try {
                 listen(context.applicationContext)
             } catch (failure: Throwable) {
                 synchronized(this) {
-                    error = if (failure is LinkageError) "Wake detection is unavailable on this phone."
-                        else "Microphone unavailable. Close other recording apps and check mic access."
+                    error = if (failure is LinkageError || failure is ai.onnxruntime.OrtException)
+                        "Voice detection is unavailable on this phone."
+                    else "Microphone unavailable. Close other recording apps and check mic access."
                     disable(true)
                 }
             } finally {
                 synchronized(this) {
                     running = false
+                    duck(context, false)
                     if (manual || wake != "off") ensureWorker(context)
                 }
             }
@@ -161,9 +316,12 @@ internal object VoiceEngine {
         val mono = AudioFormat.CHANNEL_IN_MONO
         val pcm = AudioFormat.ENCODING_PCM_16BIT
         val size = maxOf(AudioRecord.getMinBufferSize(RATE, mono, pcm), FRAME * 16)
-        val mic = AudioRecord(MediaRecorder.AudioSource.MIC, RATE, mono, pcm, size)
+        val mic = AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, RATE, mono, pcm, size)
         try {
             check(mic.state == AudioRecord.STATE_INITIALIZED)
+            if (AcousticEchoCanceler.isAvailable()) {
+                runCatching { AcousticEchoCanceler.create(mic.audioSessionId)?.enabled = true }
+            }
             mic.startRecording()
             check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             return mic
@@ -174,156 +332,110 @@ internal object VoiceEngine {
     }
 
     private fun listen(context: Context) {
-        var detector: Detector? = null
+        var nets: OrtNets? = null
+        var detector: WakeWord? = null
         var mic: AudioRecord? = null
-        var tone: ToneGenerator? = null
-        val samples = ShortArray(FRAME)
+        val tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 60) }.getOrNull()
+        val frame = ShortArray(FRAME)
         val pcm = ByteBuffer.allocate(FRAME * 2).order(ByteOrder.LITTLE_ENDIAN)
-        var speechFrames = 0
-        var quiet = 0
-        var noise = 80f
-        var skip = 0
-        var reset = false
+        val recent = ArrayDeque<ByteArray>()
+        var previous = ""
         try {
             while (true) {
                 val state = synchronized(this) {
-                    // Also stop if Android suspends the UI before its 45 second timer fires.
                     if (manual && elapsedRealtime() >= manualDeadline) {
-                        take(false, true)
+                        takeManual(true)
                         error = "Recording expired. Tap the microphone to try again."
                     }
-                    if (handsFree != null && elapsedRealtime() >= sessionEnds) disable()
+                    if (wake == "loading" && nets != null && mic != null) {
+                        val kind = once
+                        once = null
+                        if (kind == null) wake = "armed" else begin(context, kind, false)
+                    }
                     if (manual) "manual" else wake
                 }
-                when (state) {
-                    "off" -> return
-                    "loading" -> {
-                        if (detector == null) detector = Detector(context)
-                        if (tone == null) tone = runCatching { ToneGenerator(AudioManager.STREAM_MUSIC, 65) }.getOrNull()
-                        if (mic == null) mic = openRecorder()
-                        synchronized(this) { if (wake == "loading") wake = "armed" }
-                        continue
-                    }
-                    "ready" -> {
-                        mic?.release()
-                        mic = null
-                        synchronized(this) {
-                            if (wake == "ready" && elapsedRealtime() >= expires) take(true, true)
-                        }
-                        Thread.sleep(100)
-                        continue
-                    }
-                }
+                if (state == "off") return
                 if (mic == null) mic = openRecorder()
-                val n = mic.read(samples, 0, FRAME)
-                check(n > 0)
-                if (state == "thinking" || state == "speaking") { reset = true; continue }
-                var total = 0
-                pcm.clear()
-                for (i in 0 until n) {
-                    total += abs(samples[i].toInt())
-                    pcm.putShort(samples[i])
+                if (state != "manual" && nets == null) {
+                    nets = OrtNets(context)
+                    detector = WakeWord(nets)
                 }
-                val energy = total / n
-                if (state == "manual") {
-                    reset = true
-                    synchronized(this) {
+                var filled = 0
+                while (filled < FRAME) {
+                    val n = mic.read(frame, filled, FRAME - filled)
+                    check(n > 0) { "Microphone stopped" }
+                    filled += n
+                }
+                if (state != previous) {
+                    if (state == "command" || state == "note") nets?.resetSpeech()
+                    if (state == "command" && previous != "armed") tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 70)
+                    if (state == "armed" || state == "speaking") detector?.reset()
+                    if (state == "armed") synchronized(this) { duck(context, false) }
+                    recent.clear()
+                    previous = state
+                }
+                pcm.clear()
+                var total = 0L
+                for (s in frame) { total += abs(s.toInt()); pcm.putShort(s) }
+                val energy = (total / FRAME).toInt()
+                when (state) {
+                    "manual" -> synchronized(this) {
                         if (manual && clip.size() < MANUAL_LIMIT * 2) {
                             level = energy
-                            clip.write(pcm.array(), 0, minOf(n * 2, MANUAL_LIMIT * 2 - clip.size()))
+                            clip.write(pcm.array(), 0, minOf(FRAME * 2, MANUAL_LIMIT * 2 - clip.size()))
                         }
                     }
-                    continue
-                }
-                if (state == "command") {
-                    if (skip > 0) { skip--; continue }
-                    synchronized(this) {
-                        if (wake != "command") return@synchronized
-                        level = energy
-                        clip.write(pcm.array(), 0, n * 2)
-                        if (energy > maxOf(130f, noise * 2.4f)) {
-                            speechFrames++
-                            quiet = 0
-                        } else quiet++
-                        val frames = clip.size() / (FRAME * 2)
-                        val session = handsFree
-                        val pauseFrames = if (session == null) 38 else 22
-                        if (speechFrames >= 5 && (quiet >= pauseFrames || frames >= 375)) {
-                            if (session != null) {
-                                ask(context, session)
-                            } else {
-                                expires = elapsedRealtime() + 300000
-                                wake = "ready"
-                                level = 0
-                                tone?.startTone(ToneGenerator.TONE_PROP_ACK, 120)
+                    "armed", "speaking" -> {
+                        if (muted || elapsedRealtime() < suppressUntil) continue
+                        recent.addLast(pcm.array().copyOf())
+                        if (recent.size > PREROLL) recent.removeFirst()
+                        val spotter = detector ?: continue
+                        // Saying the phrase over the answer interrupts it, at a stricter level.
+                        spotter.sensitivity = if (state == "speaking") 0 else sensitivity
+                        if (!spotter.feed(frame)) continue
+                        synchronized(this) {
+                            if (wake != state || manual || muted) return@synchronized
+                            val before = recent.toList()
+                            begin(context, "command", true)
+                            before.forEach { clip.write(it) }
+                            if (state == "speaking") TabsSpeaker.stop(true)
+                            nets?.resetSpeech()
+                            previous = "command"
+                        }
+                        tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 70)
+                    }
+                    "command", "note" -> {
+                        val speech = nets?.speech(frame) ?: 0f
+                        synchronized(this) {
+                            if (wake != state) return@synchronized
+                            level = energy
+                            clip.write(pcm.array())
+                            val now = ends.feed(speech, energy.toFloat())
+                            if (state == "command") {
+                                if (now == Endpointer.State.DONE) ask(context)
+                                else if (now == Endpointer.State.NOTHING) {
+                                    // Only the wake phrase was said: let the server answer "Yes?".
+                                    if (viaWake) ask(context) else rest()
+                                }
+                                return@synchronized
                             }
-                        } else if (frames >= 125 && speechFrames < 5) {
-                            clear()
-                            wake = "armed"
-                        }
-                    }
-                    continue
-                }
-                if (muted || elapsedRealtime() < suppressUntil) { reset = true; continue }
-                if (energy < noise * 3 + 100) noise = .98f * noise + .02f * energy
-                val spotter = detector ?: continue
-                if (reset) { spotter.reset(); reset = false }
-                if (spotter.matches(samples, n)) {
-                    reset = true
-                    synchronized(this) {
-                        if (wake == "armed" && !manual && !muted) {
-                            clear()
-                            speechFrames = 0
-                            quiet = 0
-                            skip = 4
-                            wake = "command"
-                            tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 120)
+                            pieceFrames++
+                            if (speech > .5f) pieceVoiced = true
+                            if (now == Endpointer.State.DONE || now == Endpointer.State.NOTHING) endNote(context)
+                            else if ((pieceFrames >= PIECE && ends.silence >= 4) || pieceFrames >= PIECE_MAX) {
+                                if (pieceVoiced) note?.add(wav(clip.toByteArray()))
+                                clear()
+                                pieceFrames = 0
+                                pieceVoiced = false
+                            }
                         }
                     }
                 }
             }
         } finally {
             mic?.release()
-            detector?.close()
+            nets?.close()
             tone?.release()
         }
-    }
-}
-
-private class Detector(context: Context) {
-    private val kws = KeywordSpotter(context.assets, KeywordSpotterConfig().apply {
-        modelConfig = OnlineModelConfig().apply {
-            transducer = OnlineTransducerModelConfig().apply {
-                encoder = "tabs/encoder.onnx"
-                decoder = "tabs/decoder.onnx"
-                joiner = "tabs/joiner.onnx"
-            }
-            tokens = "tabs/tokens.txt"
-            numThreads = 1
-        }
-        keywordsFile = "tabs/keywords.txt"
-        keywordsScore = 1.5f
-        keywordsThreshold = 0.2f
-        numTrailingBlanks = 1
-    })
-    private var stream = kws.createStream()
-
-    fun matches(samples: ShortArray, count: Int): Boolean {
-        stream.acceptWaveform(FloatArray(count) { samples[it] / 32768f }, 16000)
-        while (kws.isReady(stream)) {
-            kws.decode(stream)
-            if (kws.getResult(stream).keyword.isNotEmpty()) return true
-        }
-        return false
-    }
-
-    fun reset() {
-        stream.release()
-        stream = kws.createStream()
-    }
-
-    fun close() {
-        stream.release()
-        kws.release()
     }
 }

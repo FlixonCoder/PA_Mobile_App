@@ -33,8 +33,13 @@ async def drain_index_queue(services: ServicesDep) -> dict[str, int]:
 
 @router.post("/tick")
 async def run_scheduled_tick(
-    body: TickRequest,
     services: ServicesDep,
+    body: TickRequest | None = None,
 ) -> dict[str, Any]:
-    """Run idempotent scheduled tick (morning, midday, evening, night)."""
+    """Run an idempotent scheduled tick. A ping without a body runs whichever one is due."""
+    if body is None:
+        kind = services.tick_runner.due_kind()
+        if kind is None:
+            return {"status": "idle"}
+        return await services.tick_runner.handle_tick(kind)
     return await services.tick_runner.handle_tick(body.kind, slot=body.slot)

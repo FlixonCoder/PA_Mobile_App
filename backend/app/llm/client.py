@@ -155,7 +155,13 @@ class GroqClient:
                 GROQ_AUDIO_URL,
                 headers={"Authorization": f"Bearer {lease.api_key}"},
                 files={"file": (f"voice.{extension}", audio)},
-                data={"model": model, "response_format": "json"},
+                # A short vocabulary hint, not an instruction. Keeps names from being misheard.
+                data={
+                    "model": model,
+                    "response_format": "json",
+                    "temperature": "0",
+                    "prompt": "Hey Jarvis, remind me at 5 pm. Two rotis, dal, 250 ml water.",
+                },
                 timeout=30,
             )
             headers = dict(resp.headers)
@@ -248,10 +254,14 @@ class GroqClient:
         excluded_keys: set[str] = set()
         shrunk_once = False
         tools_stripped = False
+        tool_retried = False
         server_retried = False
 
-        for _attempt in range(4):
+        for _attempt in range(5):
             est_in = self._estimator.estimate_messages(working_messages, model=tier_cfg.primary)
+            if active_tools:
+                # Tool schemas count against the provider's token limit like any other input.
+                est_in += self._estimator.estimate_text(json.dumps(active_tools))
             try:
                 lease = await self._pool.acquire(
                     tier_cfg.model_chain,
@@ -432,6 +442,11 @@ class GroqClient:
                             error_code=err_code or "400",
                         )
                     )
+                    if active_tools and err_code == "tool_use_failed" and not tool_retried:
+                        # The model wrote a malformed call. Asking again usually works, while
+                        # dropping the tools would leave an assistant that can only talk.
+                        tool_retried = True
+                        continue
                     if active_tools and not tools_stripped:
                         tools_stripped = True
                         active_tools = None

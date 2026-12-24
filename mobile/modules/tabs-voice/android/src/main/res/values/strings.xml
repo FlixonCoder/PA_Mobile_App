@@ -1,0 +1,4 @@
+<resources>
+  <string name="tabs_focus_guard_name">tabs focus guard</string>
+  <string name="tabs_focus_guard_about">Blocks the apps and short-video feeds you choose. It checks which app is open. It does not read your messages or what you type, and nothing it sees leaves this phone.</string>
+</resources>

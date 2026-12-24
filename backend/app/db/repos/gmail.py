@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -48,7 +48,7 @@ async def list_email_digests(
         "select": (
             "id,gmail_message_id,thread_id,from_name,from_addr,subject,"
             "received_at,importance,summary,action_items,deadlines,"
-            "sender_type,injection_suspected,confidence,created_at"
+            "sender_type,injection_suspected,confidence,urgent,urgent_reason,created_at"
         ),
     }
     if importance in ("high", "normal", "low"):
@@ -157,3 +157,32 @@ async def list_user_push_tokens(
         params={"user_id": f"eq.{user_id}", "select": "expo_token"},
     )
     return [str(r["expo_token"]) for r in rows if r.get("expo_token")]
+
+
+async def list_unalerted_urgent(
+    user_id: UUID, db: SupabaseRestClient, *, limit: int = 5
+) -> list[dict[str, Any]]:
+    """Urgent mail from the last two days that no phone has shown yet (MAIL-10)."""
+    return await db.select(
+        "email_digests",
+        params={
+            "user_id": f"eq.{user_id}",
+            "urgent": "eq.true",
+            "alerted_at": "is.null",
+            "injection_suspected": "eq.false",
+            "received_at": f"gt.{(datetime.now(UTC) - timedelta(days=2)).isoformat()}",
+            "order": "received_at.desc",
+            "limit": str(limit),
+            "select": "id,gmail_message_id,from_name,from_addr,subject,summary,urgent_reason",
+        },
+    )
+
+
+async def mark_alerted(user_id: UUID, db: SupabaseRestClient, digest_ids: list[str]) -> None:
+    if not digest_ids:
+        return
+    await db.update(
+        "email_digests",
+        params={"user_id": f"eq.{user_id}", "id": f"in.({','.join(digest_ids)})"},
+        payload={"alerted_at": datetime.now(UTC).isoformat()},
+    )

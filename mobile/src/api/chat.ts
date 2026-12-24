@@ -1,7 +1,9 @@
 import { fetch as streamFetch } from 'expo/fetch';
 
 import { apiBaseUrl, isBackendConfigured } from '@/api/backend';
-import type { ActionCardData, NewsCardData, PersonaName, SourcesCardData } from '@/types/db';
+import type {
+  ActionCardData, DeviceCardData, NewsCardData, PersonaName, SourcesCardData, UndoCardData,
+} from '@/types/db';
 
 export interface StreamMetaEvent {
   message_id: string;
@@ -31,7 +33,7 @@ export interface StreamHandlers {
   onMeta?: (meta: StreamMetaEvent) => void;
   onToken?: (text: string) => void;
   onAction?: (action: ActionCardData) => void;
-  onCard?: (card: SourcesCardData | NewsCardData) => void;
+  onCard?: (card: SourcesCardData | NewsCardData | DeviceCardData | UndoCardData) => void;
   onDone?: (done: StreamDoneEvent) => void;
   onError?: (err: StreamErrorEvent) => void;
 }
@@ -96,7 +98,7 @@ function dispatchSseBlock(rawBlock: string, handlers: StreamHandlers): void {
   } else if (eventName === 'action') {
     handlers.onAction?.(parsed as unknown as ActionCardData);
   } else if (eventName === 'card') {
-    handlers.onCard?.(parsed as unknown as SourcesCardData | NewsCardData);
+    handlers.onCard?.(parsed as unknown as SourcesCardData | NewsCardData | DeviceCardData | UndoCardData);
   } else if (eventName === 'done') {
     handlers.onDone?.(parsed as unknown as StreamDoneEvent);
   } else if (eventName === 'error') {

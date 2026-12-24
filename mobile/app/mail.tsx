@@ -9,6 +9,7 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 
@@ -25,7 +26,11 @@ import { supabase } from '@/api/supabase';
 import { ActionCard } from '@/components/ActionCard';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { ScreenHeader } from '@/components/ui/ScreenHeader';
+import { Button, Sheet, kit } from '@/components/ui/Kit';
 import { ScreenShell } from '@/components/ui/ScreenShell';
+import { useProfile, useUpdateProfile } from '@/api/queries/profile';
+import { nativeVoice } from '@/lib/nativeVoice';
+import { DEFAULT_MAIL_TIMES } from '@/lib/phoneSync';
 import { useUIStore } from '@/store/ui';
 import { colors, radius, space } from '@/theme/tokens';
 import type { ActionCardData, EmailDigest } from '@/types/db';
@@ -57,6 +62,24 @@ export default function MailDigestScreen() {
 
   const [filter, setFilter] = useState<FilterMode>('all');
   const [syncing, setSyncing] = useState(false);
+  const { data: profile } = useProfile();
+  const updateProfile = useUpdateProfile();
+  const times = profile?.settings.mail_check_times ?? DEFAULT_MAIL_TIMES;
+  const [draft, setDraft] = useState<string[] | null>(null);
+  const timesOk = !!draft?.every((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t));
+
+  async function saveTimes() {
+    if (!draft || !profile || !timesOk) return;
+    const next = [...draft].sort();
+    try {
+      await updateProfile.mutateAsync({ settings: { ...profile.settings, mail_check_times: next } });
+      await nativeVoice?.setMailTimes(next);
+      setDraft(null);
+      showToast({ message: `Mail checks at ${next.join(', ')}` });
+    } catch {
+      showToast({ message: 'Could not save the times. Try again.' });
+    }
+  }
 
   const filteredDigests = useMemo(() => {
     if (filter === 'high') {
@@ -152,6 +175,26 @@ export default function MailDigestScreen() {
           </Text>
         </View>
       ) : null}
+
+      {status?.connected ? (
+        <View style={[kit.between, { paddingHorizontal: space.lg, paddingTop: space.md }]}>
+          <Text style={[kit.soft, { flex: 1 }]}>
+            Checked at {times.join(', ')}. You’re alerted only if something needs you that day.
+          </Text>
+          <Button small label="Change" onPress={() => setDraft([...times])} />
+        </View>
+      ) : null}
+      <Sheet title="Check my mail at" visible={!!draft} close={() => setDraft(null)}>
+        <View style={kit.row}>
+          {draft?.map((t, i) => (
+            <TextInput key={i} style={[kit.input, { flex: 1, textAlign: 'center' }]} value={t} maxLength={5}
+              accessibilityLabel={`Mail check ${i + 1}, 24-hour time`}
+              onChangeText={(v) => setDraft(draft.map((d, j) => (j === i ? v : d)))} />
+          ))}
+        </View>
+        <Text style={kit.faint}>Use 24-hour times like 08:00.</Text>
+        <Button kind="main" label="Save" disabled={!timesOk} onPress={() => void saveTimes()} />
+      </Sheet>
 
       <View style={styles.filterRow}>
         {(['all', 'high', 'flagged'] as FilterMode[]).map((mode) => (

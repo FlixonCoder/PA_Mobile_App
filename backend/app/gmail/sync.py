@@ -291,6 +291,8 @@ class GmailSyncService:
                         "sender_type": digest.sender_type,
                         "injection_suspected": digest.injection_suspected,
                         "confidence": digest.confidence,
+                        "urgent": digest.urgent and digest.sender_type != "newsletter",
+                        "urgent_reason": digest.urgent_reason if digest.urgent else None,
                     },
                 )
                 ingested += 1

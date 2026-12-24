@@ -14,7 +14,12 @@ from app.briefings.generator import (
     is_briefing_enabled,
 )
 from app.db.client import SupabaseRestClient
-from app.db.repos.gmail import delete_expired_email_digests, get_gmail_account
+from app.db.repos.gmail import (
+    delete_expired_email_digests,
+    get_gmail_account,
+    list_unalerted_urgent,
+    mark_alerted,
+)
 from app.db.repos.news import delete_expired_news_items, list_news_sources
 from app.db.repos.scheduler import (
     claim_job_run,
@@ -31,12 +36,14 @@ from app.memory.embed import LocalEmbedder
 from app.memory.indexer import IndexWorker
 from app.memory.summarizer import maybe_compact_summary
 from app.news.service import NewsService
-from app.notifications.push import resolve_timezone
+from app.notifications.push import PushService, resolve_timezone
 from app.scheduler.reminders import materialize_reminders_for_user
 
 logger = logging.getLogger(__name__)
 
 TickKind = Literal["morning", "midday", "evening", "night"]
+# Minutes after midnight IST, matching the pg_cron schedule in migration 0007.
+_TICK_MINUTES: dict[TickKind, int] = {"morning": 405, "midday": 720, "evening": 1080, "night": 1290}
 
 
 class TickRunner:
@@ -53,7 +60,9 @@ class TickRunner:
         gmail_sync: GmailSyncService,
         news_service: NewsService,
         briefing_generator: BriefingGenerator,
+        push_service: PushService | None = None,
     ) -> None:
+        self._push = push_service
         self._db = db
         self._groq = groq
         self._estimator = estimator
@@ -88,6 +97,7 @@ class TickRunner:
             "users": 0,
             "reminders": 0,
             "gmail_ingested": 0,
+            "mail_alerts": 0,
             "news_ingested": 0,
             "briefings_created": 0,
             "indexed": 0,
@@ -110,10 +120,12 @@ class TickRunner:
                 )
 
                 try:
-                    g_acc = await get_gmail_account(uid, self._db)
+                    # Three checks a day: morning, midday, and evening (MAIL-10).
+                    g_acc = await get_gmail_account(uid, self._db) if kind != "night" else None
                     if g_acc and g_acc.get("status") == "active":
                         g_res = await self._gmail_sync.sync_user(uid)
                         stats["gmail_ingested"] += int(g_res.get("ingested") or 0)
+                        stats["mail_alerts"] += await self._push_urgent_mail(uid, tz_name)
                 except Exception:
                     logger.warning("Tick gmail sync failed for user", exc_info=True)
 
@@ -177,6 +189,37 @@ class TickRunner:
                 details={"error": type(exc).__name__},
             )
             raise
+
+    def due_kind(self, now: datetime | None = None) -> TickKind | None:
+        """The latest tick that should have run in the last three hours, for a plain ping."""
+        local = (now or datetime.now(UTC)).astimezone(resolve_timezone("Asia/Kolkata"))
+        minute = local.hour * 60 + local.minute
+        found: TickKind | None = None
+        for kind, start in _TICK_MINUTES.items():
+            if start <= minute < start + 180:
+                found = kind
+        return found
+
+    async def _push_urgent_mail(self, user_id: UUID, tz_name: str) -> int:
+        """Push what no phone has shown. Mark it only if delivered, so the phone can retry."""
+        if self._push is None:
+            return 0
+        rows = await list_unalerted_urgent(user_id, self._db)
+        delivered: list[str] = []
+        for row in rows:
+            res = await self._push.send_to_user(
+                user_id,
+                title=f"Urgent: {row.get('from_name') or row.get('from_addr') or 'email'}",
+                body=str(row.get("urgent_reason") or row.get("summary") or ""),
+                channel="alerts",
+                data={"route": "/mail"},
+                critical=True,
+                timezone_name=tz_name,
+            )
+            if res.get("sent"):
+                delivered.append(str(row["id"]))
+        await mark_alerted(user_id, self._db, delivered)
+        return len(delivered)
 
     async def catch_up_on_open(
         self,

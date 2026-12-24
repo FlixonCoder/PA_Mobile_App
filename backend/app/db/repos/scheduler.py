@@ -191,7 +191,7 @@ async def list_recurring_tasks(
         params={
             "user_id": f"eq.{user_id}",
             "deleted_at": "is.null",
-            "select": "id,title,status,due_at,recurrence,remind_offsets",
+            "select": "id,title,status,due_at,due_is_date_only,recurrence,remind_offsets",
         },
     )
     return [
@@ -232,3 +232,47 @@ async def delete_push_token(
         "push_tokens",
         params={"user_id": f"eq.{user_id}", "expo_token": f"eq.{expo_token}"},
     )
+
+
+async def list_upcoming_reminders(
+    user_id: UUID, db: SupabaseRestClient, *, limit: int = 60
+) -> list[dict[str, Any]]:
+    """Unsent reminders with their titles, for alarms on the phone (NOT-05)."""
+    rows = await db.select(
+        "reminders",
+        params={
+            "user_id": f"eq.{user_id}",
+            "sent_at": "is.null",
+            "fire_at": f"gt.{datetime.now(UTC).isoformat()}",
+            "order": "fire_at.asc",
+            "limit": str(limit),
+            "select": "id,target_type,target_id,fire_at",
+        },
+    )
+    titles: dict[str, str] = {}
+    for table, kind in (("tasks", "task"), ("events", "event")):
+        ids = sorted({str(r["target_id"]) for r in rows if r.get("target_type") == kind})
+        if ids:
+            found = await db.select(
+                table,
+                params={
+                    "user_id": f"eq.{user_id}",
+                    "id": f"in.({','.join(ids)})",
+                    "deleted_at": "is.null",
+                    "select": "id,title",
+                },
+            )
+            titles.update({str(f["id"]): str(f["title"]) for f in found})
+    return [
+        {
+            "id": str(r["id"]),
+            "type": r["target_type"],
+            "target": str(r["target_id"]),
+            "at": int(
+                datetime.fromisoformat(str(r["fire_at"]).replace("Z", "+00:00")).timestamp() * 1000
+            ),
+            "title": titles[str(r["target_id"])],
+        }
+        for r in rows
+        if str(r["target_id"]) in titles
+    ]

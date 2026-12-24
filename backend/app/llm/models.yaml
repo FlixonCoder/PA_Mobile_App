@@ -18,6 +18,10 @@ tiers:
     max_input: 4800
     max_output: 1800
     params: { reasoning_effort: medium }
+  vision:  # meal photos (HLTH-03); one photo is about 2,048 input tokens
+    primary: qwen/qwen3.8-27b
+    max_input: 4000
+    max_output: 1200
 limits:   # verified via Spike S-2 response headers across k1..k5 on 2026-12-16
   openai/gpt-oss-120b: { rpm: 30, rpd: 100, tpm: 8000, tpd: null }
   openai/gpt-oss-20b:  { rpm: 30, rpd: 100, tpm: 8000, tpd: null }

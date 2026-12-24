@@ -17,11 +17,29 @@ import { colors, radius, space } from '@/theme/tokens';
 type IoniconName = ComponentProps<typeof Ionicons>['name'];
 
 const WORKSPACE_LINKS: {
-  route: '/mail' | '/news' | '/memory' | '/usage' | '/settings';
+  route: '/health' | '/focus' | '/notes' | '/mail' | '/news' | '/memory' | '/usage' | '/settings';
   title: string;
   sub: string;
   icon: IoniconName;
 }[] = [
+  {
+    route: '/health',
+    title: 'Health',
+    sub: 'Food, water, exercise, sleep & weight',
+    icon: 'nutrition-outline',
+  },
+  {
+    route: '/focus',
+    title: 'Focus',
+    sub: 'Screen time, app limits & blocking',
+    icon: 'flash-outline',
+  },
+  {
+    route: '/notes',
+    title: 'Notes & Ideas',
+    sub: 'Talk it out, get it back organised',
+    icon: 'mic-outline',
+  },
   {
     route: '/mail',
     title: 'Mail Digest',

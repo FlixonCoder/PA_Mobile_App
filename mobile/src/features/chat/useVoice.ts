@@ -6,9 +6,9 @@ import * as Speech from 'expo-speech';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, Keyboard } from 'react-native';
 
-import { apiBaseUrl, isBackendConfigured } from '@/api/backend';
-import { discardRecording, startVoiceSession, transcribeRecording } from '@/api/voice';
-import { allowAudio, nativeVoice, type VoiceChoice, type WakeState } from '@/lib/nativeVoice';
+import { isBackendConfigured } from '@/api/backend';
+import { discardRecording, transcribeRecording } from '@/api/voice';
+import { allowAudio, nativeVoice, type VoiceChoice } from '@/lib/nativeVoice';
 import { appendTranscript, speechChunks } from '@/lib/voice';
 import { useUIStore } from '@/store/ui';
 
@@ -23,14 +23,9 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
   const showToast = useUIStore(s => s.showToast);
   const navigation = useNavigation();
   const active = useRef(true);
-  const [wake, setWake] = useState<WakeState>('off');
   const [level, setLevel] = useState(0);
-  const [automatic, setAutomatic] = useState(false);
-  const [connecting, setConnecting] = useState(false);
   const [voices, setVoices] = useState<VoiceChoice[]>([]);
   const [voiceIndex, setVoiceIndex] = useState(0);
-  const enabling = useRef(false);
-  const enableGeneration = useRef(0);
 
   useEffect(() => {
     void nativeVoice?.voices().then(options => {
@@ -56,7 +51,9 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
 
   const speak = useCallback((id: string, content: string) => {
     if (!active.current || clip.current || useUIStore.getState().isLocked) return;
-    if (wake === 'command' || wake === 'speaking' || wake === 'thinking') return;
+    // Never talk over a live conversation.
+    const live = nativeVoice?.status().wake;
+    if (live && !['off', 'loading', 'armed'].includes(live)) return;
     silence();
     const current = speechId.current;
     const chunks = speechChunks(content, nativeVoice ? 1500 : Math.min(500, Speech.maxSpeechInputLength || 500));
@@ -83,9 +80,9 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
       } catch { error(); }
     };
     void next();
-  }, [showToast, silence, wake]);
+  }, [showToast, silence]);
 
-  const preview = () => speak('preview', 'Hello. I’m Tabs. What can I help you with today?');
+  const preview = () => speak('preview', 'Good to hear you. I’m Jarvis. What can I take care of?');
   const cycleVoice = (direction: number) => {
     if (!voices.length) return;
     const index = (voiceIndex + direction + voices.length) % voices.length;
@@ -98,22 +95,17 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
     auto.current = !auto.current;
     setAutoRead(auto.current);
     if (!auto.current) silence();
-    showToast({ message: auto.current ? 'Tabs will read new replies aloud.' : 'Spoken replies off.' });
+    showToast({ message: auto.current ? 'New replies will be read aloud.' : 'Spoken replies off.' });
   };
   const readReply = useCallback((id: string, text: string) => {
     if (auto.current) speak(id, text);
   }, [speak]);
 
-  const finish = useCallback(async (cancel = false, fromWake = false) => {
-    if (fromWake) {
-      if (!nativeVoice || clip.current || !active.current || useUIStore.getState().isLocked) return;
-      silence();
-      clip.current = new AbortController();
-    }
+  const finish = useCallback(async (cancel = false) => {
     const session = clip.current;
     if (!session) return;
     if (cancel) session.abort();
-    if (!fromWake && !recording.current) return;
+    if (!recording.current) return;
     recording.current = false;
     setMode('transcribing');
     const timeout = setTimeout(() => {
@@ -122,7 +114,7 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
     }, 60000);
     let uri: string | null = null;
     try {
-      if (nativeVoice) uri = await nativeVoice.finish(fromWake, cancel);
+      if (nativeVoice) uri = await nativeVoice.finish(cancel);
       else {
         await recorder.stop();
         uri = recorder.uri;
@@ -142,44 +134,10 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
       clip.current = null;
       setMode('idle');
     }
-  }, [recorder, setDraft, showToast, silence]);
-
-  const toggleWake = async (handsFree = false) => {
-    if (!nativeVoice || clip.current) return;
-    if (wake !== 'off' || enabling.current) {
-      enableGeneration.current++;
-      nativeVoice.disable();
-      setWake('off');
-      setConnecting(false);
-      enabling.current = false;
-      return;
-    }
-    enabling.current = true;
-    const ticket = ++enableGeneration.current;
-    setConnecting(true);
-    try {
-      await allowAudio(true);
-      const token = handsFree ? await startVoiceSession() : '';
-      if (ticket !== enableGeneration.current) return;
-      if (AppState.currentState !== 'active' || !navigation.isFocused() || useUIStore.getState().isLocked) {
-        throw new Error('Keep Tabs open until the listening notification appears.');
-      }
-      await nativeVoice.enable(apiBaseUrl, token);
-      setWake('loading');
-    } catch (e) {
-      if (ticket === enableGeneration.current) {
-        showToast({ message: e instanceof Error ? e.message : 'Could not enable Hey Tabs.' });
-      }
-    } finally {
-      if (ticket === enableGeneration.current) {
-        enabling.current = false;
-        setConnecting(false);
-      }
-    }
-  };
+  }, [recorder, setDraft, showToast]);
 
   const start = async () => {
-    if (clip.current || enabling.current || (wake !== 'off' && wake !== 'armed')) return;
+    if (clip.current) return;
     if (!isBackendConfigured) { showToast({ message: 'Connect the backend to use voice.' }); return; }
     silence();
     Keyboard.dismiss();
@@ -247,30 +205,27 @@ export function useVoice(draft: string, setDraft: (text: string) => void) {
 
   useEffect(() => () => {
     active.current = false;
-    enableGeneration.current++;
     silence();
     void finishRef.current(true);
   }, [silence]);
 
   useEffect(() => {
     const voice = nativeVoice;
-    if (!voice) return;
+    if (!voice || mode !== 'listening') return;
     const poll = () => {
       if (!active.current || AppState.currentState !== 'active') return;
       const status = voice.status();
-      setWake(status.wake);
-      setAutomatic(status.auto);
       setLevel(Math.min(1, Math.sqrt(status.level / 2500)));
-      if (status.error) {
-        if (recording.current && !status.manual) void finishRef.current(true);
-        showToast({ message: status.error });
+      if (recording.current && !status.manual) {
+        void finishRef.current(true);
+        if (status.error) showToast({ message: status.error });
       }
     };
     poll();
-    const timer = setInterval(poll, mode === 'listening' || wake === 'command' ? 100 : 450);
+    const timer = setInterval(poll, 100);
     return () => clearInterval(timer);
-  }, [mode, wake, showToast]);
+  }, [mode, showToast]);
 
-  return { wake, toggleWake, level, automatic, connecting, preview, cycleVoice,
+  return { level, preview, cycleVoice,
     voiceName: voices[voiceIndex]?.label ?? 'Android default', voiceCount: voices.length, available: !!nativeVoice, mode, seconds, start, finish, speak, silence, speaking, autoRead, toggleRead, readReply };
 }

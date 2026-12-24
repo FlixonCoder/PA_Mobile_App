@@ -6,43 +6,51 @@ A private Android assistant built with Expo, FastAPI, Supabase and Groq. Your pl
 
 ## Try it
 
-Tap the microphone or the animated orb. Speak for up to 45 seconds, tap **Finish**, then review your draft and send it. Cancel discards the recording. The speaker in the header toggles automatic read-aloud for this session. The smaller speaker beside a reply reads just that message.
+Tap the **radio icon** and choose **Start listening**. Then say “Hey Jarvis” and carry straight on: “Hey Jarvis, move my lab to four.” After an answer, just reply. You don't need the phrase again. Say “Hey Jarvis” over an answer to interrupt it.
 
-On Android, tap the **radio icon** beside the speaker. Preview the voice with Play. Use the arrows to audition and save another installed English voice. Choose one of two listening modes.
+- **Orb or pulse button:** start talking without the phrase.
+- **Small microphone:** dictate into the message box and review before sending.
+- **“Hey Jarvis, I have an idea”:** talk for up to ten minutes. You get a short note with every point, and your exact words are kept underneath.
 
-- **Enable hands-free answers** starts a session for up to 24 hours. Keep Tabs open until the notification shows listening. Lock the phone, say “Hey Tabs”, wait for the beep, ask a question and pause. Tabs automatically sends up to 15 seconds of audio for transcription and a short answer, speaks at media volume and returns to listening. Repeat the wake phrase for the next question.
-- **Use draft review instead** holds the clip in memory for five minutes. Open chat and unlock, then choose **Transcribe** or **Discard**. You can review the transcript before sending to the normal assistant.
+| Phone is | Jarvis can | Jarvis can't |
+| --- | --- | --- |
+| Unlocked | Read, add, move, edit, and delete tasks and events, check mail, log health, control focus | Delete several items without a “yes” |
+| Locked | Add tasks, events, notes, meals, water, and exercise, start a focus session, answer general questions | Read out, change, or delete anything saved |
 
-Anyone nearby can trigger the wake phrase, including by accident. Hands-free mode has no account tools, chat history or memory. The answers are audible to bystanders. Use **Stop** in the notification to turn off listening. Detection uses extra battery. It stops when you sign out or dismiss the app from recents and must be enabled again after a reboot or process shutdown. Other apps using the microphone and manufacturer battery settings can interrupt listening.
+**More → Health** tracks food (typed, spoken, or photographed), water, exercise, sleep, weight, and steps you enter. **More → Focus** shows screen time and blocks apps, Reels, and Shorts. **More → Notes & Ideas** holds everything you've talked out.
 
-In an existing conversation, tap **+** for shortcuts. The greeting and orb appear in an empty thread. Use the persona menu to change how Tabs answers without starting over.
+In an existing conversation, tap **+** for shortcuts. The greeting and orb appear in an empty thread. Use the persona menu to change how Jarvis answers without starting over.
 
-| Ask Tabs | What happens |
+| Ask Jarvis | What happens |
 | --- | --- |
-| “Hey Tabs, what's next?” or `/today` | Lists remaining events and open deadlines from your planner in your profile timezone. |
+| “Hey Jarvis, what's next?” or `/today` | Lists remaining events and open deadlines from your planner in your profile timezone. |
 | “Find me an hour tomorrow” or `/free` | Checks your in-app calendar for openings of at least an hour between 08:00 and 21:00. |
 | “Remind me to call Anya tomorrow at 4 pm” | Uses task tools and your reminder settings. Check the returned task card. |
-| `/event Design review next Friday 2–3 pm` | Checks the proposed time. Overlaps require confirmation. |
+| `/event Design review next Friday 2–3 pm` | Books it and warns you about any overlap. |
 | `/mail`, `/news`, `/search <query>`, `/priorities` | Runs a focused read-only request. Mail needs a connected inbox. |
 | `/brief morning`, `/brief evening`, `/brief weekly` | Requests a fresh briefing. |
 | `/help` | Shows more commands, including memory and persona controls. |
 
-## Update the existing Android installation
+## Update an existing installation to 2.0
 
-1. Let any queued messages finish in the old app. Tabs stores new unsent messages separately for each account. It leaves the old shared outbox untouched because those drafts have no verified owner.
-2. Deploy the updated `backend/` to the existing Render service with its current configuration. Check `/health` and confirm the configured Groq project can use [Whisper Large V3 Turbo](https://console.groq.com/docs/speech-to-text). This update needs no new database migrations or phone-side secrets.
-3. Check that the existing EAS preview environment provides the three public variables listed in [mobile/.env.example](mobile/.env.example). Use the deployed HTTPS URL for `EXPO_PUBLIC_API_BASE_URL`. Keep the service role, Groq keys and Google credentials only on the server.
-4. The preview APK targets ARM64 phones. For a universal build, omit the preview profile’s TABS_PHONE_APK flag. Build a fresh APK from the same Expo account and signing key. The microphone and speech modules require a native build.
+Do these in order. The new app needs the new database tables and backend.
 
-```powershell
-Set-Location mobile
-npm ci
-npx eas-cli build --platform android --profile preview
-```
+1. **Database:** open Supabase → SQL Editor, paste [`supabase/migrations/0008_jarvis.sql`](supabase/migrations/0008_jarvis.sql), and run it once.
+2. **Backend:** push to the branch that Render deploys and wait for the deploy to finish. No new environment variables are needed.
+3. **App:** build a new APK. The voice service, alarms, and focus guard are native code, so an over-the-air update isn't enough.
 
-5. Install the APK on the phone as an update. Verify the existing chat, microphone permission, speech playback, an overlapping meeting proposal, and a test reminder on the physical device.
+   ```powershell
+   Set-Location mobile
+   npm ci
+   npx eas-cli build --platform android --profile preview
+   ```
 
-The app label and new URL scheme are `tabs`. The Android package, EAS slug, project ID, original URL scheme and lock settings remain compatible with Pilot. If installing for the first time, follow the [release checklist](docs/release-checklist.md) and [operations runbook](docs/runbook.md) for the existing infrastructure.
+4. **Phone:** install the APK over the old one, open it, and allow what it asks for:
+   - Microphone and notifications, when you first start listening.
+   - **Radio icon → Keep running in the background.**
+   - **More → Focus → Usage access** and **Focus guard**. If Android says “Restricted setting”, open App info, tap ⋮, and choose **Allow restricted settings** first.
+
+Keep the service role, Groq keys, and Google credentials only on the server. The phone gets the three public variables in [mobile/.env.example](mobile/.env.example).
 
 ## Local development
 
@@ -57,13 +65,17 @@ python -m uvicorn app.main:app --reload
 
 In a second terminal run `Set-Location mobile`, `npm ci` and `npm start`. The web client uses port 8081 by default. Browser microphone access needs localhost or HTTPS.
 
-For a local native Android build, run `npm run prepare:voice` from `mobile` before `npx expo run:android`. EAS runs this automatically. The script verifies pinned SHA-256 hashes before unpacking the models and Android runtime. See [voice credits and licenses](mobile/modules/tabs-voice/NOTICE.md). Expo Go and the web app lack the custom Android service.
+For a local native Android build, run `npm run prepare:voice` from `mobile` before `npx expo run:android`. EAS runs this automatically. The script checks pinned SHA-256 hashes for the voice models. See [voice credits and licenses](mobile/modules/tabs-voice/NOTICE.md). The wake model is for personal, non-commercial use. Expo Go and the web app lack the native features.
 
-## Voice and planner behavior
+## Voice, alarms, and planner behavior
 
-- Manual recording uses Android AudioRecord. The input bar reflects sound level. Finishing or reaching 45 seconds sends the clip to the authenticated `POST /v1/chat/transcribe` endpoint. It accepts mono 16 kHz PCM WAV, M4A and WebM up to 2 MiB and returns an editable transcript. The phone removes its temporary clip after the request. The backend uses Groq Whisper Large V3 Turbo and does not persist the recording or execute tools from the transcript.
-- The optional microphone foreground service uses Sherpa-ONNX for local wake detection. Hands-free mode exchanges a signed-in session for a dedicated time-limited token via `POST /v1/chat/voice-session`. The Android service keeps this token in memory and posts the question to `POST /v1/chat/hands-free`. This endpoint invokes transcription and the fast model without tools, private context or chat persistence.
-- Read-aloud uses Android TextToSpeech. Tabs prefers installed offline English voices and falls back to the device default when none are available. Wake detection pauses during speech.
+- The wake phrase is detected on the phone with openWakeWord. Silero VAD decides when you've finished. Audio leaves the phone only after the phrase or a tap, and goes to your backend and Groq Whisper. It isn't stored on the server.
+- The phone holds a separate voice credential, encrypted in the Android keystore. It lasts 30 days, renews when you open the app, opens only the voice endpoints, and stops working after **Sign out all devices**.
+- A spoken note is saved on the phone piece by piece until it's transcribed. If the connection drops, the app finishes it next time you open it.
+- Reminders are Android alarms set on the phone, so they work offline and without Firebase. A task with a day but no time rings at 09:00.
+- Mail is checked three times a day. The phone asks the backend itself and shows an alert only for mail that needs you that day. Change the times in **More → Mail Digest**.
+- Your own calendar and task requests apply at once, with Undo. Bulk deletes ask first. Anything prompted by mail, news, or web content always asks first.
+- A request carries only the tools it needs, usually 400 to 2,600 tokens instead of 4,000 or more.
 - `/today` and `/free` use no chat model tokens. They still require the backend and Supabase. The calendar check uses the same daily, weekly, weekday and monthly recurrence expansion as reminders. It declines to infer availability from more than 100 candidate calendar rows. Free time reflects calendar events only.
-- Focused commands skip the classifier and use a smaller tool list. The updated default persona adds about 80 estimated prompt tokens to model-driven turns. Voice uses Groq's separate audio quota.
-- Existing low-risk creates can still apply immediately with Undo. Check the action card for the recorded time and status. A proposal still needs your confirmation.
+- Focused commands skip the classifier. Voice uses Groq's separate audio quota.
+- An overlapping event is booked with a warning that names the clash. Say “undo that” to reverse the last change.

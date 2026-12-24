@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { Stack, useRootNavigationState, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { isBackendConfigured, pingHealth } from '@/api/backend';
@@ -19,6 +19,7 @@ import {
   subscribeToNotificationActions,
 } from '@/lib/notifications';
 import { nativeVoice } from '@/lib/nativeVoice';
+import { forgetPhone, setPushToken, syncPhone, syncReminders } from '@/lib/phoneSync';
 import { hydrateQueryCache, persistQueryCache } from '@/lib/queryPersistence';
 import { useUIStore } from '@/store/ui';
 
@@ -56,7 +57,7 @@ function AuthGate() {
           }
           if (data.session) {
             void postSyncOpen(data.session.access_token).catch(() => {});
-            void registerPushTokenForSession();
+            void registerPushTokenForSession().then(setPushToken);
             const flushed = await flushOfflineTaskMutations();
             if (flushed > 0) {
               void queryClient.invalidateQueries({ queryKey: ['tasks'] });
@@ -68,18 +69,26 @@ function AuthGate() {
       }
     })();
 
-    const { data: subscription } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      if (!nextSession) {
+    const { data: subscription } = supabase.auth.onAuthStateChange((event, nextSession) => {
+      // Only a real sign-out clears the phone. Starting offline must keep alarms in place.
+      if (event === 'SIGNED_OUT') {
         nativeVoice?.stopSpeech();
-        nativeVoice?.disable();
+        void forgetPhone();
       }
       if (active) {
         setSession(nextSession);
       }
     });
 
-    const unsubCache = queryClient.getQueryCache().subscribe(() => {
+    let alarmTimer: ReturnType<typeof setTimeout> | undefined;
+    const unsubCache = queryClient.getQueryCache().subscribe((event) => {
       void persistQueryCache(queryClient);
+      // Any change to a task or event may move a reminder, so refresh the phone's alarms.
+      if (event.type === 'updated' && event.action.type === 'success'
+        && ['tasks', 'events'].includes(String(event.query.queryKey[0]))) {
+        clearTimeout(alarmTimer);
+        alarmTimer = setTimeout(() => { void syncReminders().catch(() => {}); }, 1500);
+      }
     });
     const unsubNotifications = subscribeToNotificationActions();
 
@@ -94,11 +103,37 @@ function AuthGate() {
 
     return () => {
       active = false;
+      clearTimeout(alarmTimer);
       subscription.subscription.unsubscribe();
       unsubCache();
       unsubNotifications();
     };
   }, [setBackendStatus]);
+
+  const userId = session?.user.id;
+  useEffect(() => {
+    if (!nativeVoice || !userId) return;
+    let last = 0;
+    const refresh = async () => {
+      if (AppState.currentState !== 'active' || Date.now() - last < 60_000) return;
+      last = Date.now();
+      const { data } = await supabase.from('profiles').select('settings').eq('user_id', userId).maybeSingle();
+      const times = (data?.settings as { mail_check_times?: string[] } | null)?.mail_check_times;
+      const recovered = await syncPhone(userId, times);
+      if (recovered) {
+        void queryClient.invalidateQueries({ queryKey: ['notes'] });
+        useUIStore.getState().showToast({ message: 'Finished saving an idea you spoke earlier.' });
+      }
+      // Android needs the app open to start the microphone, so this is where Jarvis comes back.
+      if (AppState.currentState === 'active' && nativeVoice!.wantsListening() && nativeVoice!.status().wake === 'off') {
+        await nativeVoice!.listen();
+      }
+    };
+    const run = () => { void refresh().catch(() => {}); };
+    run();
+    const sub = AppState.addEventListener('change', run);
+    return () => sub.remove();
+  }, [userId]);
 
   useEffect(() => {
     if (initializing || !rootNavState?.key) return;

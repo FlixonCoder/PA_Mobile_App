@@ -14,12 +14,15 @@ from pydantic import ValidationError
 from app.agents.agenda import calendar_window
 from app.agents.calendar_math import detect_event_conflicts, find_free_slots
 from app.agents.tools import (
+    DEVICE_TOOLS,
+    SINGLE_DELETE_TOOLS,
     TOOL_ARG_MODELS,
     allowed_tool_names,
     classify_write_risk,
     compact_tool_result,
     get_openai_tools,
     is_write_tool,
+    select_tool_names,
 )
 from app.db.client import SupabaseRestClient
 from app.db.repos.actions import (
@@ -27,9 +30,11 @@ from app.db.repos.actions import (
     get_audit_log_for_action,
     get_pending_action,
     insert_audit_log,
+    list_recent_applied,
     update_pending_action,
 )
 from app.db.repos.gmail import list_email_digests
+from app.db.repos.health import delete_health_log, insert_health_log, list_usage_days
 from app.db.repos.memory import list_active_facts, update_fact
 from app.db.repos.news import (
     create_news_source,
@@ -38,6 +43,7 @@ from app.db.repos.news import (
     list_news_sources,
     update_news_source,
 )
+from app.db.repos.notes import get_note, list_notes, soft_delete_note
 from app.db.repos.planner import (
     append_project_block,
     create_event,
@@ -59,13 +65,16 @@ from app.db.repos.planner import (
 )
 from app.db.repos.scheduler import get_user_profile, update_user_profile
 from app.errors import APIError
+from app.health.service import health_summary, log_food_items, log_metric
 from app.llm.client import GroqClient
 from app.llm.registry import TierName
 from app.llm.router import ToolsetName
 from app.memory.embed import LocalEmbedder
 from app.memory.facts import forget_matching_facts, remember_fact_direct
 from app.memory.retrieval import retrieve_memory
+from app.notes.service import save_note
 from app.notifications.push import resolve_timezone
+from app.scheduler.reminders import expand_rrule_occurrences
 
 if TYPE_CHECKING:
     from app.gmail.sync import GmailSyncService
@@ -76,6 +85,24 @@ logger = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 5
 MAX_LLM_CALLS = 8
+
+
+def _next_due(recurrence: str, due_at: str) -> str | None:
+    """Next occurrence after both the old due time and now, so a late task isn't reborn late."""
+    try:
+        due = datetime.fromisoformat(due_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if due.tzinfo is None:
+        due = due.replace(tzinfo=UTC)
+    after = max(due, datetime.now(UTC))
+    upcoming = expand_rrule_occurrences(
+        due_at,
+        recurrence,
+        window_start=after + timedelta(seconds=1),
+        window_end=after + timedelta(days=400),
+    )
+    return upcoming[0].isoformat() if upcoming else None
 
 
 def _next_block_position(existing_blocks: list[dict[str, Any]]) -> str:
@@ -139,6 +166,20 @@ def _summarize_write(tool: str, args: dict[str, Any]) -> str:
         return f"Delete news source {str(args.get('source_id'))[:8]}"
     if tool == "update_profile_settings":
         return "Update profile settings"
+    if tool == "delete_many":
+        ids = args.get("ids") or []
+        return f"Delete {len(ids)} {args.get('kind')}{'' if len(ids) == 1 else 's'}"
+    if tool == "log_food":
+        names = [str(i.get("name")) for i in args.get("items") or []]
+        return "Log food: " + ", ".join(names[:4]) + ("…" if len(names) > 4 else "")
+    if tool == "log_health":
+        unit = {"water": "ml", "exercise": "min", "weight": "kg", "sleep": "min"}
+        amount = f"{float(args.get('amount') or 0):g} {unit.get(str(args.get('kind')), '')}"
+        return f"Log {args.get('title') or args.get('kind')}: {amount}".strip()
+    if tool == "delete_health_log":
+        return "Remove a health entry"
+    if tool == "save_note":
+        return f"Save note: {str(args.get('text'))[:60]}"
     return tool
 
 
@@ -153,12 +194,36 @@ class ToolExecutor:
         gmail_sync: GmailSyncService | None = None,
         news_service: NewsService | None = None,
         search_service: WebSearchService | None = None,
+        groq: GroqClient | None = None,
     ) -> None:
         self._db = db
+        self._groq = groq
         self._embedder = embedder
         self._gmail_sync = gmail_sync
         self._news_service = news_service
         self._search_service = search_service
+
+    async def _describe_write(self, user_id: UUID, tool: str, args: dict[str, Any]) -> str:
+        """Name the item instead of showing an ID, so a card or spoken reply makes sense."""
+        summary = _summarize_write(tool, args)
+        try:
+            if tool == "delete_many":
+                fetch = get_task if args["kind"] == "task" else get_event
+                rows = [await fetch(user_id, self._db, str(i)) for i in args["ids"][:6]]
+                titles = [str(r["title"]) for r in rows if r]
+                more = len(args["ids"]) - len(titles)
+                return f"{summary}: {', '.join(titles)}" + (f" and {more} more" if more else "")
+            row = None
+            if args.get("task_id"):
+                row = await get_task(user_id, self._db, str(args["task_id"]))
+            elif args.get("event_id"):
+                row = await get_event(user_id, self._db, str(args["event_id"]))
+            if row and row.get("title"):
+                key = str(args.get("task_id") or args.get("event_id"))[:8]
+                return summary.replace(key, f"“{str(row['title'])[:80]}”", 1)
+        except APIError:
+            pass
+        return summary
 
     async def execute_read_tool(
         self,
@@ -189,6 +254,15 @@ class ToolExecutor:
                 "events": events,
                 "recent_mail_count": len(mail),
             }
+        if name == "get_health_summary":
+            return await health_summary(user_id, self._db, days=int(args.get("days") or 1))
+        if name == "list_notes":
+            return await list_notes(
+                user_id, self._db, query=args.get("query"), limit=int(args.get("limit") or 5)
+            )
+        if name == "get_app_usage":
+            days = await list_usage_days(user_id, self._db)
+            return days or {"note": "No usage yet. Turn on Focus in the app to track it."}
         if name == "list_tasks":
             return await list_tasks(
                 user_id,
@@ -461,6 +535,35 @@ class ToolExecutor:
                 task_id,
                 {"status": "done", "completed_at": datetime.now(UTC).isoformat()},
             )
+            next_due = (
+                _next_due(str(before["recurrence"]), str(before["due_at"]))
+                if before.get("recurrence") and before.get("due_at")
+                else None
+            )
+            if next_due and before.get("status") != "done":
+                # TASK-08. Without this, finishing a repeating task by voice ended the series.
+                copied = (
+                    "title", "notes", "project_id", "kind", "direction", "counterparty",
+                    "priority", "due_is_date_only", "tags", "recurrence", "remind_offsets",
+                )  # fmt: skip
+                spawned = await create_task(
+                    user_id,
+                    self._db,
+                    {k: before[k] for k in copied if before.get(k) is not None}
+                    | {"due_at": next_due, "source": "ai"},
+                )
+                await insert_audit_log(
+                    user_id,
+                    self._db,
+                    actor=actor,
+                    action="create_task",
+                    entity_type="task",
+                    entity_id=str(spawned["id"]),
+                    before=None,
+                    after=spawned,
+                    message_id=message_id,
+                    pending_action_id=pending_action_id,
+                )
             await insert_audit_log(
                 user_id,
                 self._db,
@@ -575,6 +678,15 @@ class ToolExecutor:
                 )
             for field in clear_fields:
                 patch[field] = None
+            if patch.get("start_at") and not patch.get("end_at"):
+                # "Move it to 5" keeps the length. Otherwise the old end would precede the start.
+                try:
+                    old_start = datetime.fromisoformat(str(before["start_at"]))
+                    old_end = datetime.fromisoformat(str(before["end_at"]))
+                    moved = datetime.fromisoformat(str(patch["start_at"]))
+                    patch["end_at"] = (moved + (old_end - old_start)).isoformat()
+                except (ValueError, TypeError, KeyError) as exc:
+                    raise APIError(400, "INVALID_ACTION", "Check the new start time.") from exc
             merged_start = str(patch.get("start_at") or before.get("start_at") or "")
             merged_end = str(patch.get("end_at") or before.get("end_at") or "")
             if merged_start and merged_end:
@@ -869,6 +981,98 @@ class ToolExecutor:
             updated_prof = await update_user_profile(user_id, self._db, profile_patch)
             return {"status": "applied", "entity_type": "profile", "entity": updated_prof}
 
+        async def audit(entity_type: str, entity_id: str, before: Any, after: Any) -> None:
+            await insert_audit_log(
+                user_id,
+                self._db,
+                actor=actor,
+                action=tool,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                before=before,
+                after=after,
+                message_id=message_id,
+                pending_action_id=pending_action_id,
+            )
+
+        if tool == "delete_many":
+            kind = validated["kind"]
+            now_iso = datetime.now(UTC).isoformat()
+            removed = 0
+            for item_id in dict.fromkeys(validated["ids"]):
+                if kind == "task":
+                    before = await get_task(user_id, self._db, item_id)
+                    after = before and await update_task(
+                        user_id, self._db, item_id, {"deleted_at": now_iso}
+                    )
+                else:
+                    before = await get_event(user_id, self._db, item_id)
+                    after = before and await update_event(
+                        user_id, self._db, item_id, {"deleted_at": now_iso}
+                    )
+                if before:
+                    removed += 1
+                    await audit(kind, item_id, before, after)
+            if not removed:
+                raise APIError(404, "INVALID_ACTION", "None of those items were found")
+            return {"status": "applied", "entity_type": kind, "removed_count": removed}
+
+        if tool == "log_food":
+            saved = await log_food_items(
+                user_id,
+                self._db,
+                validated["items"],
+                meal=validated["meal"],
+                logged_at=validated["logged_at"],
+            )
+            for row in saved:
+                await audit("health_log", str(row["id"]), None, row)
+            return {
+                "status": "applied",
+                "entity_type": "health_log",
+                "entity_id": str(saved[0]["id"]),
+                "logged": [
+                    {k: r.get(k) for k in ("title", "quantity", "kcal", "protein_g")}
+                    for r in saved
+                ],
+                "total_kcal": round(sum(float(r.get("kcal") or 0) for r in saved)),
+            }
+
+        if tool == "log_health":
+            row = await log_metric(user_id, self._db, **validated)
+            await audit("health_log", str(row["id"]), None, row)
+            return {
+                "status": "applied",
+                "entity_type": "health_log",
+                "entity_id": str(row["id"]),
+                "burned_kcal": row.get("kcal"),
+            }
+
+        if tool == "delete_health_log":
+            before = await delete_health_log(user_id, self._db, validated["log_id"])
+            if not before:
+                raise APIError(404, "INVALID_ACTION", "Health entry not found")
+            await audit("health_log", validated["log_id"], before, None)
+            return {
+                "status": "applied",
+                "entity_type": "health_log",
+                "entity_id": validated["log_id"],
+            }
+
+        if tool == "save_note":
+            if self._groq is None:
+                raise APIError(503, "NOTE_UNAVAILABLE", "Notes are unavailable right now.")
+            note = await save_note(
+                user_id, self._db, self._groq, validated["text"], source="chat"
+            )
+            await audit("note", str(note["id"]), None, note)
+            return {
+                "status": "applied",
+                "entity_type": "note",
+                "entity_id": str(note["id"]),
+                "title": note.get("title"),
+            }
+
         raise APIError(400, "INVALID_ACTION", f"Unsupported write tool {tool}")
 
     async def run_tool_loop(
@@ -882,10 +1086,21 @@ class ToolExecutor:
         groq: GroqClient,
         reasoning_effort: str,
         message_id: str | None = None,
+        tool_names: frozenset[str] | None = None,
+        source_text: str = "",
+        private: bool = False,
     ) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
-        """Run bounded tool-calling loop (<= 3 rounds, <= 6 LLM calls) and collect action cards."""
-        tools_spec = get_openai_tools(toolset)
-        allowed = allowed_tool_names(toolset)
+        """Run bounded tool-calling loop (<= 5 rounds, <= 8 LLM calls) and collect action cards.
+
+        `tool_names` narrows the toolset. `source_text` is what the user said, word for word.
+        `private` hides stored titles from replies, for a phone that is locked.
+        """
+        if tool_names is None and toolset == "all":
+            last = next((m for m in reversed(messages) if m.get("role") == "user"), {})
+            tool_names = select_tool_names(str(last.get("content") or ""))
+        tools_spec = get_openai_tools(toolset, tool_names)
+        allowed = allowed_tool_names(toolset) if tool_names is None else tool_names
+        deletes_done = 0
         working = list(messages)
         cards: list[dict[str, Any]] = []
         llm_calls = 0
@@ -927,6 +1142,10 @@ class ToolExecutor:
                 }
             )
 
+            deletes_asked = sum(
+                (c.get("function") or {}).get("name") in SINGLE_DELETE_TOOLS
+                for c in res.tool_calls
+            )
             for call in res.tool_calls:
                 call_id = str(call.get("id") or "call_0")
                 fn = call.get("function") or {}
@@ -963,10 +1182,46 @@ class ToolExecutor:
                     )
                     continue
 
-                if not is_write_tool(tool_name):
-                    read_res = await self.execute_read_tool(
-                        user_id, tool_name, validated_args, groq=groq
+                if tool_name in DEVICE_TOOLS:
+                    if turn_tainted:
+                        device_reply: dict[str, Any] = {
+                            "error": "Not allowed while reading outside content."
+                        }
+                    else:
+                        cards.append(
+                            {"type": "device", "command": tool_name, "args": validated_args}
+                        )
+                        device_reply = {"sent_to_phone": True}
+                    working.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": compact_tool_result(device_reply),
+                        }
                     )
+                    continue
+
+                if tool_name == "undo_last_change":
+                    undo_reply = await self.undo_latest(user_id)
+                    if undo_reply["undone"]:
+                        cards.append({"type": "undo", "summary": undo_reply["what"]})
+                    working.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": compact_tool_result(undo_reply),
+                        }
+                    )
+                    continue
+
+                if not is_write_tool(tool_name):
+                    try:
+                        read_res = await self.execute_read_tool(
+                            user_id, tool_name, validated_args, groq=groq
+                        )
+                    except APIError as exc:
+                        # Give the model the reason so it can fix the call or say so plainly.
+                        read_res = {"error": exc.message}
                     if tool_name == "web_search" and isinstance(read_res, dict):
                         srcs = read_res.get("sources")
                         if isinstance(srcs, list) and srcs:
@@ -1034,12 +1289,26 @@ class ToolExecutor:
 
                 # Write tool: classify risk and gate (escalated if turn_tainted)
                 risk = classify_write_risk(tool_name, tainted=turn_tainted, source="chat")
-                summary = _summarize_write(tool_name, validated_args)
-                conflict_warn = await self._check_event_conflict_note(
-                    user_id, tool_name, validated_args
-                )
-                if conflict_warn:
-                    risk = "high"
+                if tool_name in SINGLE_DELETE_TOOLS and deletes_asked + deletes_done > 1:
+                    risk = "high"  # A bulk delete made of single deletes is still a bulk delete.
+                if tool_name == "save_note" and len(source_text) > len(validated_args["text"]):
+                    validated_args["text"] = source_text[:8000]
+                try:
+                    summary = await self._describe_write(user_id, tool_name, validated_args)
+                    conflict_warn = await self._check_event_conflict_note(
+                        user_id, tool_name, validated_args
+                    )
+                except APIError as exc:
+                    working.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call_id,
+                            "content": compact_tool_result({"error": exc.message}),
+                        }
+                    )
+                    continue
+                if conflict_warn and private:
+                    conflict_warn = "Overlaps with something already on the calendar"
 
                 if risk == "low":
                     if tool_name == "create_project":
@@ -1085,14 +1354,31 @@ class ToolExecutor:
                         source="chat",
                         status="applied",
                     )
-                    applied = await self.apply_write_tool(
-                        user_id,
-                        tool=tool_name,
-                        args=validated_args,
-                        actor="ai",
-                        message_id=message_id,
-                        pending_action_id=str(pending["id"]),
-                    )
+                    try:
+                        applied = await self.apply_write_tool(
+                            user_id,
+                            tool=tool_name,
+                            args=validated_args,
+                            actor="ai",
+                            message_id=message_id,
+                            pending_action_id=str(pending["id"]),
+                        )
+                    except APIError as exc:
+                        await update_pending_action(
+                            user_id, self._db, str(pending["id"]), status="failed"
+                        )
+                        working.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": call_id,
+                                "content": compact_tool_result(
+                                    {"applied": False, "error": exc.message}
+                                ),
+                            }
+                        )
+                        continue
+                    if tool_name in SINGLE_DELETE_TOOLS:
+                        deletes_done += 1
                     await update_pending_action(
                         user_id,
                         self._db,
@@ -1124,6 +1410,9 @@ class ToolExecutor:
                         "entity_type": applied.get("entity_type"),
                         "entity_id": ent_id,
                     }
+                    for extra in ("logged", "total_kcal", "burned_kcal", "title"):
+                        if applied.get(extra) is not None:
+                            tool_reply[extra] = applied[extra]
                     if applied.get("entity_type") == "project":
                         tool_reply["project_id"] = ent_id
                     if conflict_warn:
@@ -1262,7 +1551,27 @@ class ToolExecutor:
         if not audits:
             raise APIError(400, "INVALID_ACTION", "No audit record found for undo")
 
-        latest = audits[0]
+        for entry in audits:
+            if not str(entry.get("action") or "").startswith("undo:"):
+                await self._revert(user_id, action_id, entry)
+        updated = await update_pending_action(user_id, self._db, action_id, status="undone")
+        return updated or {"id": action_id, "status": "undone"}
+
+    async def undo_latest(self, user_id: UUID) -> dict[str, Any]:
+        """Undo the newest change from the last hour, for "undo that"."""
+        since = datetime.now(UTC) - timedelta(hours=1)
+        for row in await list_recent_applied(user_id, self._db):
+            created = row.get("created_at")
+            if created and datetime.fromisoformat(str(created).replace("Z", "+00:00")) < since:
+                break
+            try:
+                await self.undo_action(user_id, str(row["id"]))
+            except APIError:
+                continue
+            return {"undone": True, "what": row.get("summary")}
+        return {"undone": False, "error": "There is no recent change to undo."}
+
+    async def _revert(self, user_id: UUID, action_id: str, latest: dict[str, Any]) -> None:
         entity_type = str(latest["entity_type"])
         entity_id = str(latest["entity_id"])
         before = latest.get("before")
@@ -1326,6 +1635,16 @@ class ToolExecutor:
                     if k in before
                 }
                 await update_project(user_id, self._db, entity_id, restore_fields)
+        elif entity_type == "note" and before is None:
+            if await get_note(user_id, self._db, entity_id):
+                await soft_delete_note(user_id, self._db, entity_id)
+        elif entity_type == "health_log":
+            if before is None:
+                await delete_health_log(user_id, self._db, entity_id)
+            elif isinstance(before, dict):
+                await insert_health_log(
+                    user_id, self._db, {k: v for k, v in before.items() if k != "user_id"}
+                )
 
         await insert_audit_log(
             user_id,
@@ -1338,5 +1657,3 @@ class ToolExecutor:
             after=before,
             pending_action_id=action_id,
         )
-        updated = await update_pending_action(user_id, self._db, action_id, status="undone")
-        return updated or {"id": action_id, "status": "undone"}

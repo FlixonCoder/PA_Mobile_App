@@ -9,10 +9,12 @@ from uuid import UUID
 
 from app.db.client import SupabaseRestClient
 from app.db.repos.scheduler import (
+    get_user_profile,
     list_recurring_events,
     list_recurring_tasks,
     upsert_reminder,
 )
+from app.notifications.push import resolve_timezone
 
 logger = logging.getLogger(__name__)
 
@@ -190,9 +192,12 @@ async def materialize_reminders_for_user(
                     created_or_kept += 1
 
     tasks = await list_recurring_tasks(user_id, db)
+    profile = await get_user_profile(user_id, db) if tasks else None
+    zone = resolve_timezone(str((profile or {}).get("timezone") or "Asia/Kolkata"))
     for task in tasks:
         t_id = str(task["id"])
         offsets = task.get("remind_offsets") or [0]
+        date_only = bool(task.get("due_is_date_only"))
         occs = expand_rrule_occurrences(
             str(task["due_at"]),
             str(task["recurrence"]),
@@ -200,6 +205,9 @@ async def materialize_reminders_for_user(
             window_end=window_end + timedelta(days=1),
         )
         for occ in occs:
+            if date_only:
+                # Stored as 23:59 for "that day". Remind in the morning, as migration 0008 does.
+                occ = occ.astimezone(zone).replace(hour=9, minute=0, second=0, microsecond=0)
             for off in offsets:
                 fire_at = occ - timedelta(minutes=int(off))
                 if window_start <= fire_at <= window_end:

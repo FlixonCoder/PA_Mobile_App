@@ -14,6 +14,7 @@
 - All outbound web requests go through integrations/safe_fetch.py.
 - Untrusted content (email, news, web) is only ever processed by the tool-less reader and passed on as validated JSON inside nonce-delimited untrusted blocks.
 - Any write tool call must go through agents/executor.py (risk classification, pending_actions, audit_log).
+- Voice requests from a locked phone may only use LOCKED_TOOLS, and nothing stored may enter their prompt (VOICE-04).
 
 ## TypeScript (mobile)
 - Expo + TypeScript strict. TanStack Query for server state, Zustand for UI state.

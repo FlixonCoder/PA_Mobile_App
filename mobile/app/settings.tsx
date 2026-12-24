@@ -302,6 +302,12 @@ export default function SettingsScreen() {
   }
 
   async function handleSignOut(scope: 'local' | 'global') {
+    if (scope === 'global' && profile) {
+      // Voice credentials live outside Supabase sessions, so they are revoked separately.
+      await updateProfile.mutateAsync({
+        settings: { ...profile.settings, voice_revoked_at: Math.floor(Date.now() / 1000) },
+      }).catch(() => {});
+    }
     queryClient.clear();
     await clearPersistedQueryCache();
     await supabase.auth.signOut({ scope });

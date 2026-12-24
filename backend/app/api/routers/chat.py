@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import json
 import struct
 import time
@@ -12,7 +11,6 @@ from datetime import UTC, datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
-import jwt
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -24,6 +22,7 @@ from app.agents.prompts import (
     build_calendar_reference,
     sanitize_assistant_output,
 )
+from app.agents.tools import select_tool_names
 from app.auth.jwt import AuthenticatedUser, get_current_user
 from app.db.repos.chat import (
     create_assistant_message,
@@ -54,8 +53,6 @@ from app.state import ServicesDep
 
 router = APIRouter(prefix="/v1/chat", tags=["chat"])
 VOICE_PATH = "/v1/chat/transcribe"
-HANDS_FREE_PATH = "/v1/chat/hands-free"
-VOICE_AUDIENCE = "tabs-hands-free"
 MAX_VOICE_BYTES = 2 * 1024 * 1024
 
 
@@ -67,11 +64,11 @@ async def transcribe_voice(
 ) -> dict[str, str]:
     """CHAT-14. A transcript is an editable draft and cannot trigger any tools."""
     services.rate_limiter.check_and_record(user.user_id)
-    audio, extension = await _read_audio(request, MAX_VOICE_BYTES)
+    audio, extension = await read_audio(request, MAX_VOICE_BYTES)
     return {"text": await services.groq.transcribe(user.user_id, audio, extension)}
 
 
-async def _read_audio(request: Request, limit: int) -> tuple[bytes, str]:
+async def read_audio(request: Request, limit: int) -> tuple[bytes, str]:
     mime = request.headers.get("content-type", "").split(";")[0].strip().lower()
     extension = {
         "audio/mp4": "m4a",
@@ -115,77 +112,6 @@ async def _read_audio(request: Request, limit: int) -> tuple[bytes, str]:
     if not valid or len(audio) < 12:
         raise APIError(422, "VOICE_INVALID", "No usable audio. Try recording again.")
     return bytes(audio), extension
-
-
-def _voice_key(services: ServicesDep) -> bytes:
-    # Domain-separated signing key. A voice token cannot authenticate normal API calls.
-    cfg = services.settings
-    source = cfg.token_enc_key or cfg.supabase_service_role_key or cfg.supabase_jwt_secret
-    if not source:
-        raise APIError(503, "VOICE_DISABLED", "Voice sessions are unavailable.")
-    return hmac.digest(source.get_secret_value().encode(), b"tabs/hands-free/v1", "sha256")
-
-
-@router.post("/voice-session")
-async def voice_session(
-    user: Annotated[AuthenticatedUser, Depends(get_current_user)],
-    services: ServicesDep,
-) -> dict[str, str]:
-    services.rate_limiter.check_and_record(user.user_id)
-    token = jwt.encode(
-        {"aud": VOICE_AUDIENCE, "sub": str(user.user_id), "exp": int(time.time()) + 86400},
-        _voice_key(services),
-        algorithm="HS256",
-    )
-    return {"token": token}
-
-
-@router.post("/hands-free")
-async def hands_free(request: Request, services: ServicesDep) -> dict[str, str]:
-    """One spoken question. Never pass account data or tools to this conversation."""
-    auth = request.headers.get("authorization", "")
-    if not auth.startswith("Bearer "):
-        raise APIError(401, "VOICE_SESSION", "Enable hands-free again.")
-    try:
-        claims = jwt.decode(
-            auth[7:],
-            _voice_key(services),
-            algorithms=["HS256"],
-            audience=VOICE_AUDIENCE,
-            options={"require": ["exp", "aud", "sub"]},
-        )
-        user_id = UUID(claims["sub"])
-    except (jwt.InvalidTokenError, ValueError, TypeError, AttributeError):
-        raise APIError(401, "VOICE_SESSION", "Enable hands-free again.") from None
-    services.rate_limiter.check_and_record(user_id)
-    audio, extension = await _read_audio(request, 44 + 16 * 32000)
-    if extension != "wav":
-        raise APIError(415, "VOICE_FORMAT", "Expected a WAV recording.")
-    question = await services.groq.transcribe(user_id, audio, extension)
-    if question.strip(" .!?").casefold() in {"stop", "cancel", "never mind", "nevermind"}:
-        return {"answer": ""}
-    response = await services.groq.complete(
-        tier="fast",
-        user_id=user_id,
-        purpose="chat",
-        max_output=120,
-        messages=[
-            {
-                "role": "system",
-                "content": (
-                    "You are Tabs, a calm and quick-witted spoken assistant on a shared speaker. "
-                    "Answer the single question directly in one or two short natural sentences. "
-                    "No markdown or links. You have no account, memory, device, live data "
-                    "or tools. For personal information or actions, ask the speaker to open Tabs "
-                    "after unlocking. Never claim to have accessed data or performed an action. "
-                    "If speech was unclear, ask them to repeat it."
-                ),
-            },
-            {"role": "user", "content": question},
-        ],
-    )
-    answer = sanitize_assistant_output(response.content).strip()
-    return {"answer": answer[:650] or "Could you repeat that?"}
 
 
 class SendMessageRequest(BaseModel):
@@ -506,6 +432,13 @@ async def send_chat_message(
                         groq=services.groq,
                         reasoning_effort=plan.reasoning_effort,
                         message_id=assistant_id,
+                        source_text=clean_text,
+                        tool_names=(
+                            select_tool_names(plan.cleaned_content, prev_user_msg or "")
+                            if effective_toolset in ("all", "planner", "info")
+                            and body.pinned_project_id is None
+                            else None
+                        ),
                     )
                     accumulated = reply_raw
                     tok_in = usage_totals.get("tokens_in")
@@ -593,7 +526,8 @@ async def send_chat_message(
                     tokens_in=tok_in,
                     tokens_out=tok_out,
                     cached_tokens=cached_tok,
-                    cards=emitted_cards if emitted_cards else None,
+                    cards=[c for c in emitted_cards if c.get("type") not in ("device", "undo")]
+                    or None,
                 )
                 yield _sse(
                     "done",

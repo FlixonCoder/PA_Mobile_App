@@ -125,3 +125,18 @@ async def get_audit_log_for_action(
             "select": "*",
         },
     )
+
+
+async def list_recent_applied(
+    user_id: UUID, db: SupabaseRestClient, *, limit: int = 5
+) -> list[dict[str, Any]]:
+    return await db.select(
+        "pending_actions",
+        params={
+            "user_id": f"eq.{user_id}",
+            "status": "eq.applied",
+            "order": "created_at.desc",
+            "limit": str(limit),
+            "select": "id,summary,created_at,status",
+        },
+    )

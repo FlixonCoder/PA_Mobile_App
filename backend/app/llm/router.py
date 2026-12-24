@@ -71,7 +71,10 @@ _THINK_HARD_RE = re.compile(r"\bthink\s+hard\b", re.IGNORECASE)
 _DASHBOARD_KEYWORD_RE = re.compile(
     r"\b(projects?|tasks?|todos?|to-?do|meetings?|calendars?|schedules?|events?|"
     r"dashboards?|settings?|timezones?|quiet\s+hours?|memory|facts?|news|mails?|emails?|"
-    r"reminders?|notes?|briefings?|deadlines?|commitments?|link)\b",
+    r"reminders?|notes?|briefings?|deadlines?|commitments?|link|ideas?|undo|cancel|"
+    r"resched\w*|remind|calories?|ate|eaten|breakfast|lunch|dinner|snacks?|water|drank|"
+    r"workouts?|exercis\w*|gym|weigh\w*|slept|sleep|protein|steps|focus|screen\s?time|"
+    r"instagram|youtube|scroll\w*|distract\w*)\b",
     re.IGNORECASE,
 )
 
@@ -82,7 +85,8 @@ _CLASSIFIER_SYSTEM = (
     '"complexity": "low|med|high", "needs_retrieval": boolean, '
     '"toolset": "none|planner|info|all", "followup": boolean}. '
     'Use toolset "all" whenever the user mentions projects, tasks, calendar, '
-    'meetings, dashboard data, settings, mail, news, or memory. Return JSON only.'
+    'meetings, dashboard data, settings, mail, news, memory, notes, ideas, food, water, '
+    'exercise, sleep, health, focus, or screen time. Return JSON only.'
 )
 
 
@@ -150,7 +154,7 @@ class MessageRouter:
     ) -> RoutePlan:
         stripped = content.strip()
 
-        spoken = re.sub(r"^(?:hey[, ]+)?tabs[,!:. ]+", "", stripped, flags=re.I).strip()
+        spoken = re.sub(r"^(?:hey[, ]+)?(?:tabs|jarvis)[,!:. ]+", "", stripped, flags=re.I).strip()
         question = spoken.lower().rstrip("?.! ").replace("’", "'").replace("what is ", "what's ")
         stripped = _DAILY_QUESTIONS.get(question, stripped)
         if spoken.lower().startswith("remind me to "):

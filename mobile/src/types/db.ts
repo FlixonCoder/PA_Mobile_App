@@ -32,6 +32,8 @@ export interface ProfileSettings {
   triage?: GmailTriageSettings;
   news_topics?: string[];
   briefings?: BriefingsConfig;
+  mail_check_times?: string[]; // HH:MM on the phone's clock, three a day
+  voice_revoked_at?: number; // Seconds. Voice credentials issued before this stop working
 }
 
 export interface Profile {
@@ -239,6 +241,10 @@ export interface BriefingCardData {
   };
 }
 
+/** A request for the phone itself, such as starting a focus session. Never stored. */
+export interface DeviceCardData { type: 'device'; command: string; args: Record<string, unknown> }
+export interface UndoCardData { type: 'undo'; summary: string }
+
 export type ChatCard = ActionCardData | SourcesCardData | NewsCardData | BriefingCardData;
 
 export interface ChatMessage {
@@ -292,6 +298,8 @@ export interface EmailDigest {
   deadlines: string[];
   sender_type: string;
   injection_suspected: boolean;
+  urgent?: boolean;
+  urgent_reason?: string | null;
   confidence: number;
   expires_at: string;
   created_at: string;
@@ -350,4 +358,69 @@ export interface NewsItem {
   score: number;
   fetched_at: string;
   expires_at: string;
+}
+
+export interface Note {
+  id: string;
+  user_id: string;
+  title: string;
+  summary: string;
+  points: string[];
+  actions: string[];
+  transcript: string;
+  tags: string[];
+  source: 'voice' | 'chat' | 'manual';
+  pinned: boolean;
+  deleted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export type Meal = 'breakfast' | 'lunch' | 'snack' | 'dinner';
+
+export interface FoodItem {
+  title: string;
+  quantity: string;
+  kcal: number;
+  protein_g: number;
+  carbs_g: number;
+  fat_g: number;
+  fibre_g: number;
+  estimated: boolean;
+}
+
+export interface HealthLog {
+  id: string;
+  user_id: string;
+  kind: 'food' | 'water' | 'exercise' | 'weight' | 'sleep' | 'steps';
+  logged_at: string;
+  title: string;
+  meal: Meal | null;
+  quantity: string | null;
+  amount: number | null;
+  kcal: number | null;
+  protein_g: number | null;
+  carbs_g: number | null;
+  fat_g: number | null;
+  fibre_g: number | null;
+  estimated: boolean;
+}
+
+export interface HealthGoals {
+  user_id: string;
+  sex: 'male' | 'female' | null;
+  age: number | null;
+  height_cm: number | null;
+  weight_kg: number | null;
+  activity: 'sedentary' | 'light' | 'moderate' | 'active';
+  goal: 'lose' | 'maintain' | 'gain';
+  kcal: number;
+  protein_g: number;
+  carbs_g: number;
+  fat_g: number;
+  fibre_g: number;
+  water_ml: number;
+  exercise_min: number;
+  sleep_min: number;
+  updated_at: string;
 }

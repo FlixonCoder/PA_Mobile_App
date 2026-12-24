@@ -53,6 +53,9 @@ class InMemorySupabaseClient(SupabaseRestClient):
             elif expr.startswith("eq."):
                 val = expr[3:]
                 rows = [r for r in rows if str(r.get(key)) == val]
+            elif expr.startswith("gt.") and key == "fire_at":
+                after = datetime.fromisoformat(expr[3:])
+                rows = [r for r in rows if datetime.fromisoformat(r[key]) > after]
             elif expr.startswith("gt."):
                 val = int(expr[3:])
                 rows = [r for r in rows if int(r.get(key) or 0) > val]
@@ -93,9 +96,10 @@ class InMemorySupabaseClient(SupabaseRestClient):
                     return []
 
         row = dict(payload)
+        if table not in ("llm_usage", "conversation_state"):
+            row.setdefault("id", str(uuid4()))
         if table in ("messages",):
             self._seq += 1
-            row.setdefault("id", str(uuid4()))
             row["seq"] = self._seq
             row.setdefault("cards", [])
             row.setdefault("created_at", "2026-12-16T12:00:00Z")
